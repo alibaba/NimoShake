@@ -2,13 +2,13 @@ package protocol
 
 import (
 	"fmt"
-	"strconv"
 	"testing"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/service/dynamodb"
 	"github.com/stretchr/testify/assert"
-	"github.com/vinllen/mgo/bson"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 func TestRawConverter(t *testing.T) {
@@ -203,7 +203,7 @@ func TestTypeConverter(t *testing.T) {
 		rc := new(TypeConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		val, err := bson.ParseDecimal128("12345")
+		val, err := primitive.ParseDecimal128("12345")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"test": val,
@@ -227,20 +227,18 @@ func TestTypeConverter(t *testing.T) {
 		}
 
 		rc := new(TypeConverter)
+		_, err := rc.Run(src)
+		assert.Error(t, err, "reject precision loss")
+		delete(src, "test3")
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		val, err := bson.ParseDecimal128("123456789101112131415161718192021")
+		val, err := primitive.ParseDecimal128("123456789101112131415161718192021")
 		assert.Equal(t, nil, err, "should be equal")
-		val2, err := bson.ParseDecimal128("3.141592653589793238462643383279")
-		assert.Equal(t, nil, err, "should be equal")
-		val3, err := strconv.ParseFloat("3.1415926535897932384626433832795012345", 64)
-		assert.Equal(t, nil, err, "should be equal")
-		val3_2, err := bson.ParseDecimal128(fmt.Sprintf("%v", val3))
+		val2, err := primitive.ParseDecimal128("3.141592653589793238462643383279")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"test":  val,
 			"test2": val2,
-			"test3": val3_2,
 		}, out.(RawData).Data, "should be equal")
 	}
 
@@ -260,7 +258,7 @@ func TestTypeConverter(t *testing.T) {
 		rc := new(TypeConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		val, err := bson.ParseDecimal128("12345")
+		val, err := primitive.ParseDecimal128("12345")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"test": val,
@@ -302,19 +300,19 @@ func TestTypeConverter(t *testing.T) {
 		rc := new(TypeConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		val, err := bson.ParseDecimal128("12345")
+		val, err := primitive.ParseDecimal128("12345")
 		assert.Equal(t, nil, err, "should be equal")
-		val2, err := bson.ParseDecimal128("123")
+		val2, err := primitive.ParseDecimal128("123")
 		assert.Equal(t, nil, err, "should be equal")
-		val3, err := bson.ParseDecimal128("456")
+		val3, err := primitive.ParseDecimal128("456")
 		assert.Equal(t, nil, err, "should be equal")
-		val4, err := bson.ParseDecimal128("789999999999")
+		val4, err := primitive.ParseDecimal128("789999999999")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"test":             val,
 			"fuck":             "hello",
 			"test-string-list": []string{"z1", "z2", "z3"},
-			"test-number-list": []bson.Decimal128{val2, val3, val4},
+			"test-number-list": []primitive.Decimal128{val2, val3, val4},
 			"test-bool":        true,
 			"test-byte":        []byte{123, 45, 78, 0, 12},
 			"test-byte-list": [][]byte{
@@ -368,11 +366,11 @@ func TestTypeConverter(t *testing.T) {
 		rc := new(TypeConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		val, err := bson.ParseDecimal128("12345")
+		val, err := primitive.ParseDecimal128("12345")
 		assert.Equal(t, nil, err, "should be equal")
-		val2, err := bson.ParseDecimal128("12345000")
+		val2, err := primitive.ParseDecimal128("12345000")
 		assert.Equal(t, nil, err, "should be equal")
-		val3, err := bson.ParseDecimal128("567")
+		val3, err := primitive.ParseDecimal128("567")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"test": val,

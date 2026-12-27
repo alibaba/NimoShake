@@ -258,7 +258,7 @@ func (ts *tableSyncer) parser(id int) {
 			out, err := ts.converter.Run(ele)
 			parserDuration = parserDuration + time.Since(startT)
 			if err != nil {
-				LOG.Crashf("%s parser[%v] parse ele[%v] failed[%v]", ts.String(), id, ele, err)
+				LOG.Crashf("%s parser[%v] conversion failed: %v", ts.String(), id, err)
 			}
 
 			startT = time.Now()
