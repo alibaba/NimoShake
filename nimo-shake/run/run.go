@@ -53,14 +53,17 @@ func Start() {
 	w := writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress,
 		utils.NS{"nimo-shake", "shake_writer_test"}, conf.Options.LogLevel)
 	if w == nil {
-		LOG.Crashf("connect type[%v] address[%v] failed[%v]",
-			conf.Options.TargetType, conf.Options.TargetAddress)
+		LOG.Crashf("connect target type[%v] failed", conf.Options.TargetType)
 	}
 
 	// create dynamo session
 	dynamoSession, err := utils.CreateDynamoSession(conf.Options.LogLevel)
 	if err != nil {
 		LOG.Crashf("create dynamodb session failed[%v]", err)
+	}
+
+	if err := validateStreamFilter(dynamoSession); err != nil {
+		LOG.Crashf("validate incremental filter failed: %v", err)
 	}
 
 	// create dynamo stream client
