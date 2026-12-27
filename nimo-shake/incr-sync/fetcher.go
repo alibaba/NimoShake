@@ -1,14 +1,13 @@
 package incr_sync
 
 import (
+	"fmt"
 	"time"
 
 	"nimo-shake/checkpoint"
 	utils "nimo-shake/common"
 	conf "nimo-shake/configure"
 	"nimo-shake/qps"
-
-	"fmt"
 
 	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	LOG "github.com/vinllen/log4go"
@@ -52,7 +51,9 @@ func (f *Fetcher) Run() {
 	qos := qps.StartQoS(10)
 	defer qos.Close()
 
-	for range time.NewTicker(FetcherInterval * time.Second).C {
+	timer := time.NewTicker(FetcherInterval * time.Second)
+	defer timer.Stop()
+	for ; ; <-timer.C {
 		shardList := make([]*utils.ShardNode, 0)
 		// LOG.Debug("fetch table[%v] stream", table)
 
@@ -83,7 +84,7 @@ func (f *Fetcher) Run() {
 			if err != nil {
 				LOG.Crashf("describe table[%v] with stream[%v] failed[%v]", f.table, *f.stream.StreamArn, err)
 			}
-			if *desStream.StreamDescription.StreamStatus == "DISABLED" {
+			if *desStream.StreamDescription.StreamStatus != dynamodbstreams.StreamStatusEnabled {
 				LOG.Crashf("table[%v] with stream[%v] has already been disabled", f.table, *f.stream.StreamArn)
 			}
 
@@ -99,6 +100,10 @@ func (f *Fetcher) Run() {
 		}
 		LOG.Info("fetch.Run table[%v] allShards(len:%d)[%v]", f.table, len(allShards), allShards)
 
+		if err := checkCoverage(allShards, nil); err != nil {
+			LOG.Crashf("table %s stream inventory: %v", f.table, err)
+			return
+		}
 		rootNode := utils.BuildShardTree(allShards, f.table, *f.stream.StreamArn)
 		md5 := utils.CalMd5(rootNode)
 
@@ -134,6 +139,16 @@ func (f *Fetcher) Run() {
 			LOG.Info("traverse stream tree for table[%v](father->child): \n-----\n%v\n-----", f.table, tree)
 		}
 
+		if err := checkCoverage(allShards, ckptSingleMap); err != nil {
+			LOG.Crashf("table %s stream retention: %v", f.table, err)
+			return
+		}
+		// With a disk journal, capture children while their parent drains.
+		// The executor still waits for the parent's committed completion.
+		stopAtParent := utils.StopTraverseSonErr
+		if conf.Options.Spool {
+			stopAtParent = nil
+		}
 		// traverse shards
 		err = utils.TraverseShard(rootNode, func(node *utils.ShardNode) error {
 			LOG.Info("traverse shard[%v]", *node.Shard.ShardId)
@@ -155,10 +170,12 @@ func (f *Fetcher) Run() {
 					IteratorType:   checkpoint.IteratorTypeTrimHorizon,
 					UpdateDate:     "", // empty at first
 				}
-				f.ckptWriter.Insert(newCkpt, f.table)
+				if err := f.ckptWriter.Insert(newCkpt, f.table); err != nil {
+					return err
+				}
 				shardList = append(shardList, node)
 				LOG.Info("insert new checkpoint: %v ckptSingleMap[id]:%v", *newCkpt, ckptSingleMap[id])
-				return utils.StopTraverseSonErr
+				return stopAtParent
 			}
 			switch ckpt.Status {
 			case checkpoint.StatusNoNeedProcess:
@@ -167,11 +184,11 @@ func (f *Fetcher) Run() {
 			case checkpoint.StatusPrepareProcess:
 				LOG.Info("status already in prepare: %v", *ckpt)
 				shardList = append(shardList, node)
-				return utils.StopTraverseSonErr
+				return stopAtParent
 			case checkpoint.StatusInProcessing:
 				LOG.Info("status already in processing: %v", *ckpt)
 				shardList = append(shardList, node)
-				return utils.StopTraverseSonErr
+				return stopAtParent
 			case checkpoint.StatusNotProcess:
 				fallthrough
 			case checkpoint.StatusWaitFather:
@@ -179,17 +196,17 @@ func (f *Fetcher) Run() {
 				ckpt.SequenceNumber = *node.Shard.SequenceNumberRange.StartingSequenceNumber
 				ckpt.Status = checkpoint.StatusPrepareProcess
 				ckpt.IteratorType = checkpoint.IteratorTypeTrimHorizon
-				f.ckptWriter.Update(ckpt.ShardId, ckpt, f.table)
+				if err := f.ckptWriter.Update(ckpt.ShardId, ckpt, f.table); err != nil {
+					return err
+				}
 				shardList = append(shardList, node)
-				return utils.StopTraverseSonErr
+				return stopAtParent
 			case checkpoint.StatusDone:
 				LOG.Info("already done: %v", *ckpt)
 				return nil
 			default:
 				return fmt.Errorf("unknown checkpoint status[%v]", ckpt.Status)
 			}
-
-			return nil
 		})
 		if err != nil {
 			LOG.Crashf("traverse shard tree failed[%v]", err)
@@ -201,5 +218,22 @@ func (f *Fetcher) Run() {
 			f.shardChan <- shard
 		}
 	}
-	LOG.Crashf("can't see me!")
+}
+
+// An unfinished parent that has disappeared cannot be silently bypassed.
+// Require recovery from a known baseline before dispatching its children.
+func checkCoverage(shards []*dynamodbstreams.Shard, saved map[string]*checkpoint.Checkpoint) error {
+	present := make(map[string]bool, len(shards))
+	for _, shard := range shards {
+		if shard == nil || shard.ShardId == nil || shard.SequenceNumberRange == nil || shard.SequenceNumberRange.StartingSequenceNumber == nil || present[*shard.ShardId] {
+			return fmt.Errorf("incomplete stream inventory")
+		}
+		present[*shard.ShardId] = true
+	}
+	for id, c := range saved {
+		if c == nil || !present[id] && !checkpoint.IsStatusNoNeedProcess(c.Status) {
+			return fmt.Errorf("unfinished shard %s no longer available", id)
+		}
+	}
+	return nil
 }

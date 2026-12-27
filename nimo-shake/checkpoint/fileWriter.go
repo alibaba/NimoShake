@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"nimo-shake/recovery"
 	"os"
 	"sync"
 
@@ -26,7 +27,7 @@ func NewFileWriter(dir string) *FileWriter {
 	if _, err := os.Stat(dir); err != nil {
 		if os.IsNotExist(err) {
 			// create dir
-			if err = os.Mkdir(dir, 0755); err != nil {
+			if err = os.Mkdir(dir, 0700); err != nil {
 				LOG.Crashf("create dir[%v] failed[%v]", dir, err)
 				return nil
 			}
@@ -87,19 +88,11 @@ func (fw *FileWriter) UpdateStatus(status string) error {
 		Value: status,
 	}
 
-	val, err := json.Marshal(input)
-	if err != nil {
-		return nil
+	val, e := json.Marshal(input)
+	if e != nil {
+		return e
 	}
-
-	f, err := os.Create(file)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	_, err = f.Write(val)
-	return err
+	return recovery.Commit(file, val)
 }
 
 // extract all checkpoint
@@ -108,7 +101,10 @@ func (fw *FileWriter) ExtractCheckpoint() (map[string]map[string]*Checkpoint, er
 	// fileList isn't include directory
 	var fileList []string
 	err := filepath.Walk(fw.dir, func(path string, info os.FileInfo, err error) error {
-		if path != fw.dir {
+		if err != nil {
+			return err
+		}
+		if path != fw.dir && !strings.HasPrefix(filepath.Base(path), ".pending-") {
 			pathList := strings.Split(path, "/")
 			fileList = append(fileList, pathList[len(pathList)-1])
 		}
@@ -165,15 +161,26 @@ func (fw *FileWriter) Insert(ckpt *Checkpoint, table string) error {
 	defer fw.unlockFile(table)
 
 	file := fmt.Sprintf("%s/%s", fw.dir, table)
-	jsonFile, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+	jsonFile, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}
 	defer jsonFile.Close()
 
-	LOG.Debug("file[%s] insert data: %v", file, *ckpt)
+	if ckpt == nil || ckpt.ShardId == "" {
+		return fmt.Errorf("missing checkpoint shard")
+	}
 
-	return fw.writeJsonList(jsonFile, []*Checkpoint{ckpt})
+	data, e := fw.readJsonList(jsonFile)
+	if e != nil {
+		return e
+	}
+	for _, old := range data {
+		if old.ShardId == ckpt.ShardId {
+			return fmt.Errorf("duplicate shard")
+		}
+	}
+	return fw.writeJsonList(jsonFile, append(data, ckpt))
 }
 
 // update checkpoint
@@ -182,7 +189,7 @@ func (fw *FileWriter) Update(shardId string, ckpt *Checkpoint, table string) err
 	defer fw.unlockFile(table)
 
 	file := fmt.Sprintf("%s/%s", fw.dir, table)
-	jsonFile, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0666)
+	jsonFile, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
 		return err
 	}
@@ -209,11 +216,7 @@ func (fw *FileWriter) Update(shardId string, ckpt *Checkpoint, table string) err
 		return fmt.Errorf("shardId[%v] not exists", shardId)
 	}
 
-	// truncate file
-	jsonFile.Truncate(0)
-	jsonFile.Seek(0, 0)
-
-	// write
+	// Replace the complete file atomically.
 	return fw.writeJsonList(jsonFile, data)
 }
 
@@ -223,7 +226,7 @@ func (fw *FileWriter) UpdateWithSet(shardId string, input map[string]interface{}
 	defer fw.unlockFile(table)
 
 	file := fmt.Sprintf("%s/%s", fw.dir, table)
-	jsonFile, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0666)
+	jsonFile, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
 		return err
 	}
@@ -267,11 +270,7 @@ func (fw *FileWriter) UpdateWithSet(shardId string, input map[string]interface{}
 		return fmt.Errorf("shardId[%v] not exists", shardId)
 	}
 
-	// truncate file
-	jsonFile.Truncate(0)
-	jsonFile.Seek(0, 0)
-
-	// write
+	// Replace the complete file atomically.
 	return fw.writeJsonList(jsonFile, data)
 }
 
@@ -281,7 +280,7 @@ func (fw *FileWriter) Query(shardId string, table string) (*Checkpoint, error) {
 	defer fw.unlockFile(table)
 
 	file := fmt.Sprintf("%s/%s", fw.dir, table)
-	jsonFile, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0666)
+	jsonFile, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +304,10 @@ func (fw *FileWriter) Query(shardId string, table string) (*Checkpoint, error) {
 func (fw *FileWriter) DropAll() error {
 	var fileList []string
 	err := filepath.Walk(fw.dir, func(path string, info os.FileInfo, err error) error {
-		if path != fw.dir {
+		if err != nil {
+			return err
+		}
+		if path != fw.dir && !strings.HasPrefix(filepath.Base(path), ".pending-") {
 			fileList = append(fileList, path)
 		}
 		return nil
@@ -318,37 +320,26 @@ func (fw *FileWriter) DropAll() error {
 	LOG.Info("drop file list: %v", fileList)
 
 	for _, file := range fileList {
-		fw.lockFile(file)
+		fw.lockFile(filepath.Base(file))
 		if err := os.Remove(file); err != nil {
-			fw.unlockFile(file)
+			fw.unlockFile(filepath.Base(file))
 			return err
 		}
-		fw.unlockFile(file)
+		fw.unlockFile(filepath.Base(file))
 	}
 
 	return nil
 }
 
+// ExtractCheckpoint and the first worker can arrive concurrently.
 func (fw *FileWriter) lockFile(table string) {
-	val, ok := fw.fileLock.Load(CheckpointStatusTable)
-	if !ok {
-		val = new(sync.Mutex)
-		fw.fileLock.Store(CheckpointStatusTable, val)
-	}
-
-	lock := val.(*sync.Mutex)
-	lock.Lock()
+	val, _ := fw.fileLock.LoadOrStore(table, new(sync.Mutex))
+	val.(*sync.Mutex).Lock()
 }
 
 func (fw *FileWriter) unlockFile(table string) {
-	val, ok := fw.fileLock.Load(CheckpointStatusTable)
-	if !ok {
-		val = new(sync.Mutex)
-		fw.fileLock.Store(CheckpointStatusTable, val)
-	}
-
-	lock := val.(*sync.Mutex)
-	lock.Unlock()
+	val, _ := fw.fileLock.Load(table)
+	val.(*sync.Mutex).Unlock()
 }
 
 func (fw *FileWriter) readJsonList(f *os.File) ([]*Checkpoint, error) {
@@ -357,13 +348,21 @@ func (fw *FileWriter) readJsonList(f *os.File) ([]*Checkpoint, error) {
 		return nil, err
 	}
 
+	if len(byteValue) > 0 && byteValue[len(byteValue)-1] != 10 {
+		return nil, fmt.Errorf("truncated checkpoint")
+	}
 	byteList := bytes.Split(byteValue, []byte{10})
 	ret := make([]*Checkpoint, 0, len(byteList))
+	seen := make(map[string]bool, len(byteList))
 	for i := 0; i < len(byteList)-1; i++ {
 		var ele Checkpoint
 		if err := json.Unmarshal(byteList[i], &ele); err != nil {
 			return nil, err
 		}
+		if ele.ShardId == "" || seen[ele.ShardId] {
+			return nil, fmt.Errorf("invalid or duplicate checkpoint shard")
+		}
+		seen[ele.ShardId] = true
 		ret = append(ret, &ele)
 	}
 
@@ -371,18 +370,14 @@ func (fw *FileWriter) readJsonList(f *os.File) ([]*Checkpoint, error) {
 }
 
 func (fw *FileWriter) writeJsonList(f *os.File, input []*Checkpoint) error {
-	for _, single := range input {
-		val, err := json.Marshal(single)
-		if err != nil {
-			return nil
-		}
-
-		val = append(val, byte(10)) // suffix
-		if _, err := f.Write(val); err != nil {
-			return err
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for _, c := range input {
+		if e := enc.Encode(c); e != nil {
+			return e
 		}
 	}
-	return nil
+	return recovery.Commit(f.Name(), buf.Bytes())
 }
 
 func (fw *FileWriter) IncrCacheFileInsert(table string, shardId string, fileName string,
