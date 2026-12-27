@@ -8,6 +8,7 @@ import (
 	utils "nimo-full-check/common"
 	conf "nimo-full-check/configure"
 	"nimo-full-check/run"
+	"nimo-full-check/strict"
 	shakeUtils "nimo-shake/common"
 	shakeFilter "nimo-shake/filter"
 
@@ -18,6 +19,9 @@ import (
 type Exit struct{ Code int }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "strict" {
+		os.Exit(strict.Command(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	defer LOG.Close()
 
 	// parse conf.Opts
@@ -61,6 +65,10 @@ func sanitizeOptions() error {
 
 	if len(conf.Opts.TargetAddress) == 0 {
 		return fmt.Errorf("targetAddress can't be empty")
+	}
+
+	if conf.Opts.Sample < 0 {
+		return fmt.Errorf("sample must be non-negative")
 	}
 
 	if conf.Opts.Parallel <= 0 {
