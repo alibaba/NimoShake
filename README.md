@@ -5,12 +5,62 @@ These two tools are developed and maintained by NoSQL Team in Alibaba-Cloud Data
 * [中文文档介绍](https://yq.aliyun.com/articles/717439)
 * [binary download](https://github.com/alibaba/NimoShake/releases)
 
-#Usage
+# Usage
 ---
 NimoShake:
 `./nimo-shake -conf=nimo-shake.conf`<br>
-NimoFullCheck:
-`./nimo-full-check --sourceAccessKeyID="xxx" --sourceSecretAccessKey="xxx" --sourceRegion="us-east-2" --filterTablesWhiteList="table list" -t="target mongodb address"`
+## MongoDB conversion and row filters
+
+With `convert.type = mchange`, integer literals that fit in BSON Int64 are stored
+as Int64. Other numbers use Decimal128. The legacy `change` converter uses
+Decimal128 for all numbers. Check readers that expect BSON doubles before
+upgrading. Conversion fails if a number cannot be stored exactly or if mapping
+`_id` would overwrite another field.
+
+The sample configuration contains an active time filter. Clear both
+`full.read.filter_expression` and `full.read.filter_attributevalues` to copy
+all rows. For a filtered migration, a minimal example is
+
+~~~~ini
+full.read.filter_expression = created_at > :min
+full.read.filter_attributevalues = min```N```0
+~~~~
+
+With `sync_mode = all`, filtered tables require `NEW_AND_OLD_IMAGES`.
+Updates that enter the selected range insert a document. Updates that leave
+it delete the document. Incremental sync and verification support string and
+number comparisons, `BETWEEN`, string `begins_with`, document paths, parentheses
+and `AND`, `OR`, `NOT`. Unsupported expressions stop the job. Full-only sync
+continues to pass the filter to DynamoDB Scan.
+
+Resuming a checkpoint cannot repair rounded keys or remove previously copied
+rows outside the filter. If affected, or if the filter changes, run a fresh
+full copy into a clean target with a new checkpoint.
+
+## Verify both directions with NimoFullCheck
+
+Use the same database (`-i`), table selection and `convert._id` prefix as
+the migration. This example checks the filtered copy above with `mchange`.
+Omit both filter arguments for an unfiltered migration and omit `--convertId`
+if the prefix is empty.
+
+~~~~sh
+for mode in dynamodb mongodb; do
+  ./nimo-full-check --sourceAccessKeyID="$AWS_ACCESS_KEY_ID" \
+    --sourceSecretAccessKey="$AWS_SECRET_ACCESS_KEY" --sourceRegion="$AWS_REGION" \
+    --sourceSessionToken="${AWS_SESSION_TOKEN:-}" -t "$MONGODB_URI" -i "$DATABASE" \
+    --filterCollectionWhite=orders --convertId=pre \
+    --filterExpression='created_at > :min' --filterValues='min```N```0' \
+    -m "$mode" --sample=0 -d "diff-$mode" || exit 1
+done
+~~~~
+
+`--sample=0` checks every row. Inspect **both** output directories even on
+a successful exit. The DynamoDB pass finds missing target rows and the MongoDB
+pass finds extra rows. Difference files may contain complete documents.
+Strongly consistent reads consume more DynamoDB capacity and do not provide
+a shared snapshot across requests. For a final check, pause source writes
+and let the stream drain before running both passes.
 
 # Shake series tool
 ---

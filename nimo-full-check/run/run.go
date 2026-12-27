@@ -4,11 +4,13 @@ import (
 	"nimo-full-check/checker"
 	conf "nimo-full-check/configure"
 	shakeUtils "nimo-shake/common"
+	shakeConf "nimo-shake/configure"
 
 	LOG "github.com/vinllen/log4go"
 )
 
 func Start() {
+	shakeConf.Options.ConvertId = conf.Opts.ConvertID
 	if err := shakeUtils.InitSession(conf.Opts.SourceAccessKeyID, conf.Opts.SourceSecretAccessKey,
 		conf.Opts.SourceSessionToken, conf.Opts.SourceRegion, conf.Opts.SourceEndpointUrl,
 		3, 5000); err != nil {
