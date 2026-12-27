@@ -3,11 +3,11 @@ package writer
 import (
 	"nimo-shake/common"
 
-	LOG "github.com/vinllen/log4go"
 	"github.com/aws/aws-sdk-go/service/dynamodb"
+	LOG "github.com/vinllen/log4go"
 )
 
-type Writer interface{
+type Writer interface {
 	// create table
 	CreateTable(tableDescribe *dynamodb.TableDescription) error
 	// pass table description
@@ -32,7 +32,9 @@ func NewWriter(name, address string, ns utils.NS, logLevel string) Writer {
 	switch name {
 	case utils.TargetTypeMongo:
 		// return NewMongoWriter(name, address, ns)
-		return NewMongoCommunityWriter(name, address, ns)
+		if w := NewMongoCommunityWriter(name, address, ns); w != nil {
+			return w
+		}
 	case utils.TargetTypeAliyunDynamoProxy:
 		return NewDynamoProxyWriter(name, address, ns, logLevel)
 	default:

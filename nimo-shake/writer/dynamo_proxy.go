@@ -1,8 +1,8 @@
 package writer
 
 import (
-	"fmt"
 	"bytes"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -11,8 +11,8 @@ import (
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/session"
-	LOG "github.com/vinllen/log4go"
 	"github.com/aws/aws-sdk-go/service/dynamodb"
+	LOG "github.com/vinllen/log4go"
 )
 
 type DynamoProxyWriter struct {
@@ -39,12 +39,7 @@ func NewDynamoProxyWriter(name, address string, ns utils.NS, logLevel string) *D
 		return nil
 	}
 
-	var svc *dynamodb.DynamoDB
-	if logLevel == "debug" {
-		svc = dynamodb.New(sess, aws.NewConfig().WithLogLevel(aws.LogDebugWithHTTPBody))
-	} else {
-		svc = dynamodb.New(sess)
-	}
+	svc := dynamodb.New(sess)
 
 	return &DynamoProxyWriter{
 		Name: name,

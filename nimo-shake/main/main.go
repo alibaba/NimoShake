@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
 	_ "net/http/pprof"
@@ -35,6 +34,7 @@ func main() {
 	var err error
 	// argument options
 	configuration := flag.String("conf", "", "configuration path")
+	allowDrop := flag.String("allow-drop", "", "confirm target.db.exist=drop by repeating the job id")
 	version := flag.Bool("version", false, "show version")
 	flag.Parse()
 
@@ -69,6 +69,10 @@ func main() {
 		crash(fmt.Sprintf("Conf.Options check failed: %s", err.Error()), -4)
 	}
 
+	if err := checkStorage(conf.Options, *allowDrop); err != nil {
+		crash(err.Error(), -4)
+	}
+
 	// read fcv and do comparison
 	if _, err := conf.CheckFcv(*configuration, utils.FcvConfiguration.FeatureCompatibleVersion); err != nil {
 		crash(err.Error(), -5)
@@ -82,12 +86,8 @@ func main() {
 		crash(fmt.Sprintf("write pid failed. %v", err), -5)
 	}
 
-	// print configuration
-	if opts, err := json.Marshal(conf.Options); err != nil {
-		crash(fmt.Sprintf("marshal configuration failed[%v]", err), -6)
-	} else {
-		LOG.Info("%v configuration: %s", conf.Options.Id, string(opts))
-	}
+	// Log only explicitly public fields. The configuration includes both credentials and URIs.
+	LOG.Info("%s", startupSummary(conf.Options))
 
 	nimo.Profiling(int(conf.Options.SystemProfile))
 	nimo.RegisterSignalForProfiling(syscall.Signal(utils.SIGNALPROFILE))                     // syscall.SIGUSR2

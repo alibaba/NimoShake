@@ -46,19 +46,13 @@ func InitSession(accessKeyID, secretAccessKey, sessionToken, region, endpoint st
 }
 
 func CreateDynamoSession(logLevel string) (*dynamodb.DynamoDB, error) {
-	if logLevel == "debug" {
-		svc := dynamodb.New(globalSession, aws.NewConfig().WithLogLevel(aws.LogDebugWithHTTPBody))
-		return svc, nil
-	}
+	// SDK wire logs include signed headers and record contents.
 	svc := dynamodb.New(globalSession)
 	return svc, nil
 }
 
 func CreateDynamoStreamSession(logLevel string) (*dynamodbstreams.DynamoDBStreams, error) {
-	if logLevel == "debug" {
-		svc := dynamodbstreams.New(globalSession, aws.NewConfig().WithLogLevel(aws.LogDebugWithHTTPBody))
-		return svc, nil
-	}
+	// SDK wire logs include signed headers and record contents.
 	svc := dynamodbstreams.New(globalSession)
 	return svc, nil
 }

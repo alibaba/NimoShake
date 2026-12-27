@@ -162,14 +162,13 @@ func NewDispatcher(id int, shard *utils.ShardNode, ckptWriter checkpoint.Writer,
 	// create target writer
 	targetWriter := writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, ns, conf.Options.LogLevel)
 	if targetWriter == nil {
-		LOG.Crashf("table[%s] create target-writer with type[%v] and address[%v] failed", ns.Collection,
-			conf.Options.TargetType, conf.Options.TargetAddress)
+		LOG.Crashf("table[%s] create target-writer with type[%v] failed", ns.Collection, conf.Options.TargetType)
 	}
 
 	// converter
 	converter := protocol.NewConverter(conf.Options.ConvertType)
 	if converter == nil {
-		LOG.Crashf("table[%s] create converter[%v] failed", conf.Options.ConvertType)
+		LOG.Crashf("table[%s] create converter[%v] failed", ns.Collection, conf.Options.ConvertType)
 	}
 
 	d := &Dispatcher{

@@ -53,7 +53,10 @@ func (c *Checker) Run() error {
 		}
 		LOG.Info("finish fetching dynamodb table list: %v", rawTableList)
 
-		tableList = shakeFilter.FilterList(rawTableList)
+		tableList, err = shakeFilter.SelectTables(rawTableList)
+		if err != nil {
+			return err
+		}
 
 		// check if tables exist in MongoDB
 		if err := c.checkTableExistInMongoDB(tableList); err != nil {
@@ -109,8 +112,7 @@ func (c *Checker) fetchMongoTableList() ([]string, error) {
 	LOG.Info("finish fetching mongodb collection list: %v", collections)
 
 	// apply filter rules
-	tableList := shakeFilter.FilterList(collections)
-	return tableList, nil
+	return shakeFilter.SelectTables(collections)
 }
 
 // checkTableExistInMongoDB checks if tables exist in MongoDB (original logic)

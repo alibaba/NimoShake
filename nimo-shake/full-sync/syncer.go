@@ -2,7 +2,6 @@ package full_sync
 
 import (
 	"fmt"
-	"strings"
 	"sync"
 
 	utils "nimo-shake/common"
@@ -34,13 +33,15 @@ func Start(dynamoSession *dynamodb.DynamoDB, w writer.Writer) {
 	}
 	LOG.Info("finish fetching table list: %v", tableList)
 
-	tableList = filter.FilterList(tableList)
+	tableList, err = filter.SelectTables(tableList)
+	if err != nil {
+		LOG.Crashf("select source tables: %v", err)
+		return
+	}
 
 	if err := checkTableExists(tableList, w); err != nil {
-		if !strings.Contains(err.Error(), "ResourceNotFoundException") {
-			LOG.Crashf("check table exists failed[%v]", err)
-			return
-		}
+		LOG.Crashf("check table exists failed[%v]", err)
+		return
 	}
 
 	LOG.Info("start syncing: %v", tableList)
@@ -89,6 +90,15 @@ func Start(dynamoSession *dynamodb.DynamoDB, w writer.Writer) {
 	LOG.Info("finish syncing all tables and indexes!")
 }
 
+// CheckEmptyTarget runs before preparing any source streams or checkpoints.
+// Keep the final check in Start as the target can change between the two.
+func CheckEmptyTarget(tables []string, w writer.Writer) error {
+	if conf.Options.TargetDBExist == "" && conf.Options.TargetType == utils.TargetTypeMongo {
+		return checkTableExists(tables, w)
+	}
+	return nil
+}
+
 func checkTableExists(tableList []string, w writer.Writer) error {
 	LOG.Info("target.db.exist is set[%v]", conf.Options.TargetDBExist)
 	switch conf.Options.TargetType {
@@ -116,15 +126,15 @@ func checkTableExists(tableList []string, w writer.Writer) error {
 					fromCollection := fmt.Sprintf("%s.%s", conf.Options.Id, table)
 					toCollection := fmt.Sprintf("%s.%s_%v", conf.Options.Id, table, now)
 					res := sess.Database("admin").RunCommand(nil, bson2.D{
-						{"renameCollection", fromCollection},
-						{"to", toCollection},
-						{"dropTarget", false},
+						{Key: "renameCollection", Value: fromCollection},
+						{Key: "to", Value: toCollection},
+						{Key: "dropTarget", Value: false},
 					})
 					if err := res.Err(); err != nil {
 						return fmt.Errorf("rename target collection[%v] failed[%v]", table, err)
 					}
 				} else {
-					//return fmt.Errorf("collection[%v] exists on the target", table)
+					return fmt.Errorf("collection[%v] exists on the target; use a clean database", table)
 				}
 			}
 		}

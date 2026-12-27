@@ -1,14 +1,14 @@
 package utils
 
 import (
-	"time"
 	"fmt"
 	"reflect"
+	"time"
 
+	"github.com/jinzhu/copier"
+	LOG "github.com/vinllen/log4go"
 	"github.com/vinllen/mgo"
 	"github.com/vinllen/mgo/bson"
-	LOG "github.com/vinllen/log4go"
-	"github.com/jinzhu/copier"
 )
 
 const (
@@ -45,7 +45,7 @@ func NewMongoConn(url string, connectMode string, timeout bool) (*MongoConn, err
 
 	session, err := mgo.Dial(url)
 	if err != nil {
-		LOG.Critical("Connect to [%s] failed. %v", url, err)
+		LOG.Critical("MongoDB connection failed (%T)", err)
 		return nil, err
 	}
 	// maximum pooled connections. the overall established sockets
@@ -59,7 +59,7 @@ func NewMongoConn(url string, connectMode string, timeout bool) (*MongoConn, err
 
 	// already ping in the session
 	/*if err := session.Ping(); err != nil {
-		LOG.Critical("Verify ping command to %s failed. %v", url, err)
+		LOG.Critical("MongoDB ping failed (%T)", err)
 		return nil, err
 	}*/
 
@@ -77,12 +77,12 @@ func NewMongoConn(url string, connectMode string, timeout bool) (*MongoConn, err
 		return nil, err
 	}
 
-	LOG.Info("New session to %s successfully", url)
+	LOG.Info("MongoDB connection established")
 	return &MongoConn{Session: session, URL: url}, nil
 }
 
 func (conn *MongoConn) Close() {
-	LOG.Info("Close session with %s", conn.URL)
+	LOG.Info("Closing MongoDB connection")
 	conn.Session.Close()
 }
 

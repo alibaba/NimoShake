@@ -51,10 +51,9 @@ func Start() {
 
 	// check writer connection
 	w := writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress,
-		utils.NS{"nimo-shake", "shake_writer_test"}, conf.Options.LogLevel)
+		utils.NS{Database: "nimo-shake", Collection: "shake_writer_test"}, conf.Options.LogLevel)
 	if w == nil {
-		LOG.Crashf("connect type[%v] address[%v] failed[%v]",
-			conf.Options.TargetType, conf.Options.TargetAddress)
+		LOG.Crashf("connect target type[%v] failed", conf.Options.TargetType)
 	}
 
 	// create dynamo session
@@ -69,17 +68,34 @@ func Start() {
 		LOG.Crashf("create dynamodb stream session failed[%v]", err)
 	}
 
-	LOG.Info("create checkpoint writer: type=%v", conf.Options.CheckpointType)
-	ckptWriter := checkpoint.NewWriter(conf.Options.CheckpointType, conf.Options.CheckpointAddress,
-		conf.Options.CheckpointDb)
+	tables, err := utils.FetchTableList(dynamoSession)
+	if err != nil {
+		LOG.Crashf("list source tables failed: %v", err)
+	}
+	tables, err = filter.Pin(tables)
+	if err != nil {
+		LOG.Crashf("invalid migration scope: %v", err)
+	}
 
+	var ckptWriter checkpoint.Writer
 	var skipFull bool
 	var streamMap map[string]*dynamodbstreams.Stream
 	if conf.Options.SyncMode == utils.SyncModeAll {
+		if err := checkpoint.ValidateTableNames(tables); err != nil {
+			LOG.Crashf("%v", err)
+		}
+		ckptWriter = checkpoint.NewWriter(conf.Options.CheckpointType, conf.Options.CheckpointAddress, conf.Options.CheckpointDb)
 		LOG.Info("------------------------check checkpoint------------------------")
 		skipFull, streamMap, err = checkpoint.CheckCkpt(ckptWriter, dynamoStreamSession)
 		if err != nil {
 			LOG.Crashf("check checkpoint failed[%v]", err)
+		}
+		if skipFull {
+			if err := checkpoint.CheckScope(ckptWriter, tables, streamMap, w.GetSession(), false); err != nil {
+				LOG.Crashf("cannot reuse checkpoint: %v", err)
+			}
+		} else if err := checkpoint.RequireFreshStore(ckptWriter); err != nil {
+			LOG.Crashf("cannot start a new full copy: %v", err)
 		}
 		LOG.Info("------------------------end check checkpoint------------------------")
 	}
@@ -100,11 +116,9 @@ func Start() {
 		})
 
 		if conf.Options.SyncMode == utils.SyncModeAll {
-			LOG.Info("------------------------drop old checkpoint------------------------")
-			if err := ckptWriter.DropAll(); err != nil && err.Error() != utils.NotFountErr {
-				LOG.Crashf("drop checkpoint failed[%v]", err)
+			if err := full_sync.CheckEmptyTarget(tables, w); err != nil {
+				LOG.Crashf("check target before preparing streams: %v", err)
 			}
-
 			LOG.Info("------------------------prepare checkpoint start------------------------")
 			streamMap, err = checkpoint.PrepareFullSyncCkpt(ckptWriter, dynamoSession, dynamoStreamSession)
 			if err != nil {
@@ -123,8 +137,10 @@ func Start() {
 		}
 
 		// update checkpoint
-		if err := ckptWriter.UpdateStatus(checkpoint.CheckpointStatusValueFullSync); err != nil {
-			LOG.Crashf("set checkpoint to [%v] failed[%v]", checkpoint.CheckpointStatusValueFullSync, err)
+		if ckptWriter != nil {
+			if err := ckptWriter.UpdateStatus(checkpoint.CheckpointStatusValueFullSync); err != nil {
+				LOG.Crashf("set checkpoint to [%v] failed[%v]", checkpoint.CheckpointStatusValueFullSync, err)
+			}
 		}
 
 		LOG.Info("------------------------start full sync------------------------")
@@ -142,7 +158,12 @@ func Start() {
 		return
 	}
 
-	// update checkpoint
+	// A resumable checkpoint must describe the actual completed copy.
+	if !skipFull {
+		if err := checkpoint.CheckScope(ckptWriter, tables, streamMap, w.GetSession(), true); err != nil {
+			LOG.Crashf("record migration scope: %v", err)
+		}
+	}
 	if err := ckptWriter.UpdateStatus(checkpoint.CheckpointStatusValueIncrSync); err != nil {
 		LOG.Crashf("set checkpoint to [%v] failed[%v]", checkpoint.CheckpointStatusValueIncrSync, err)
 	}
