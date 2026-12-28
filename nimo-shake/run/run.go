@@ -92,7 +92,7 @@ func Start() {
 			LOG.Crashf("validate incremental filter failed: %v", err)
 			return
 		}
-		skipFull, streamMap, err = checkpoint.CheckCkpt(ckptWriter, dynamoStreamSession)
+		skipFull, streamMap, err = checkpoint.CheckCkpt(ckptWriter, tables, dynamoSession, dynamoStreamSession)
 		if err != nil {
 			LOG.Crashf("check checkpoint failed[%v]", err)
 			return

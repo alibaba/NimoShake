@@ -43,6 +43,11 @@ conversion settings, row filter and MongoDB collection UUIDs. Grant access
 to list collection specifications. The marker is stored in the checkpoint
 status collection or in the file `.nimo-scope`.
 
+Resume uses `DescribeTable.LatestStreamArn` for each selected table.
+Retained disabled streams do not affect the choice. If the active ARN
+has changed since the copy, preserve the existing target and checkpoints
+and start a fresh copy with a new target and checkpoint store.
+
 Earlier releases lack this marker. Do not switch binaries midway through
 an existing job. Preserve the old binary, data and checkpoints together.
 If the scope cannot be verified, plan a separate fresh copy into a new

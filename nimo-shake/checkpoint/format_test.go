@@ -3,7 +3,6 @@ package checkpoint
 import (
 	"context"
 	"io/ioutil"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,11 +13,6 @@ import (
 	conf "nimo-shake/configure"
 	"nimo-shake/protocol"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/request"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
@@ -52,8 +46,8 @@ func TestConversionFormatRejectsLegacy(t *testing.T) {
 			}
 			for _, mode := range []string{utils.ConvertMTypeChange, utils.ConvertTypeChange} {
 				conf.Options.ConvertType = mode
-				// A nil stream client also proves rejection happens before stream enumeration.
-				ok, _, err := CheckCkpt(store, nil)
+				// Nil clients prove rejection happens before source reads.
+				ok, _, err := CheckCkpt(store, []string{"orders"}, nil, nil)
 				if ok || err == nil || !strings.Contains(err.Error(), "clean target with a new checkpoint store") {
 					t.Fatalf("unsafe %s resume: %v, %v", mode, ok, err)
 				}
@@ -72,7 +66,7 @@ func TestConversionFormatResume(t *testing.T) {
 	exactJob(t)
 	dir := t.TempDir()
 	store := NewFileWriter(dir)
-	if resume, _, err := CheckCkpt(store, nil); resume || err != nil {
+	if resume, _, err := CheckCkpt(store, []string{"orders"}, nil, nil); resume || err != nil {
 		t.Fatal("fresh store rejected", err)
 	}
 	if err := store.UpdateStatus(CheckpointStatusValueFullSync); err != nil {
@@ -85,18 +79,14 @@ func TestConversionFormatResume(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client := dynamodbstreams.New(session.Must(session.NewSession(&aws.Config{
-		Region: aws.String("us-east-1"), Credentials: credentials.AnonymousCredentials,
-	})))
-	client.Handlers.Send.Clear()
-	client.Handlers.Send.PushBack(func(r *request.Request) {
-		body := `{"Streams":[{"TableName":"orders","StreamArn":"arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/test"}]}`
-		if r.Operation.Name == "DescribeStream" {
-			body = `{"StreamDescription":{"StreamStatus":"ENABLED","Shards":[{"ShardId":"shard","SequenceNumberRange":{"StartingSequenceNumber":"1"}}]}}`
-		}
-		r.HTTPResponse = &http.Response{StatusCode: 200, Header: http.Header{}, Body: ioutil.NopCloser(strings.NewReader(body))}
+	db, client, closeFn := newFakeDynamoClients(t, &fakeDynamo{
+		latest: map[string]string{"orders": streamARN("orders")},
+		describe: map[string]map[string]interface{}{
+			streamARN("orders"): newDescribe("orders", "ENABLED", newShard("shard", "1", nil)),
+		},
 	})
-	resume, streams, err := CheckCkpt(NewFileWriter(dir), client)
+	defer closeFn()
+	resume, streams, err := CheckCkpt(NewFileWriter(dir), []string{"orders"}, db, client)
 	if err != nil || !resume || streams["orders"] == nil {
 		t.Fatalf("matching resume: %v %v", resume, err)
 	}
@@ -120,7 +110,7 @@ func TestConversionFormatMongo(t *testing.T) {
 		const ns = "state.status_table"
 		doc := bson.D{{Key: "Key", Value: CheckpointStatusKey}, {Key: "StatusValue", Value: CheckpointStatusValueIncrSync}}
 		mt.AddMockResponses(mtest.CreateCursorResponse(0, ns, mtest.FirstBatch, doc))
-		if _, _, err := CheckCkpt(w, nil); err == nil || !strings.Contains(err.Error(), "fresh full copy") {
+		if _, _, err := CheckCkpt(w, []string{"orders"}, nil, nil); err == nil || !strings.Contains(err.Error(), "fresh full copy") {
 			mt.Fatal(err)
 		}
 		if events := mt.GetAllStartedEvents(); len(events) != 1 || events[0].CommandName != "find" {

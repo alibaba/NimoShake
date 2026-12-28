@@ -13,8 +13,9 @@ import (
 	LOG "github.com/vinllen/log4go"
 )
 
-// check whether need full sync
-func CheckCkpt(ckptWriter Writer,
+// CheckCkpt validates the saved shard positions against the current stream of
+// each pinned table. The caller must also check the returned ARNs with CheckScope.
+func CheckCkpt(ckptWriter Writer, tables []string, db *dynamodb.DynamoDB,
 	dynamoStreams *dynamodbstreams.DynamoDBStreams) (bool, map[string]*dynamodbstreams.Stream, error) {
 	// fetch target checkpoint status table
 	status, err := ckptWriter.FindStatus()
@@ -41,50 +42,30 @@ func CheckCkpt(ckptWriter Writer,
 	}
 	LOG.Info("found checkpoints for %d tables", len(ckptMap))
 
-	// A resume requires the same streams. A stale store must never start a new copy.
-	streamMap := make(map[string]*dynamodbstreams.Stream, len(ckptMap))
-	var lastEvaluateString *string = nil
-	for {
-		var listStreamInput *dynamodbstreams.ListStreamsInput
-		if lastEvaluateString != nil {
-			listStreamInput = &dynamodbstreams.ListStreamsInput{ExclusiveStartStreamArn: lastEvaluateString}
-		} else {
-			listStreamInput = &dynamodbstreams.ListStreamsInput{}
-		}
-
-		streamList, err := dynamoStreams.ListStreams(listStreamInput)
+	// ListStreams can include retired streams in any order. Only the ARN
+	// reported by the table can be used to resume its saved positions.
+	streamMap := make(map[string]*dynamodbstreams.Stream, len(tables))
+	for _, name := range tables {
+		out, err := db.DescribeTable(&dynamodb.DescribeTableInput{TableName: aws.String(name)})
 		if err != nil {
-			return false, nil, fmt.Errorf("fetch dynamodb stream list failed[%v]", err)
+			return false, nil, fmt.Errorf("describe table %q for resume: %w", name, err)
 		}
-
-		// handle stream list, one table may have several streams
-		for _, stream := range streamList.Streams {
-			if _, ok := streamMap[*stream.TableName]; ok {
-				continue
-			}
-
-			if filter.IsFilter(*stream.TableName) {
-				LOG.Info("table[%v] filtered", *stream.TableName)
-				continue
-			}
-
-			if exist, err := CheckSingleStream(stream, dynamoStreams, ckptMap); err != nil {
-				return false, nil, err
-			} else if exist {
-				streamMap[*stream.TableName] = stream
-			} else {
-				// need full sync
-				LOG.Warn("table[%v] not exists on checkpoint, need full sync", *stream.TableName)
-				return false, nil, nil
-			}
+		if out == nil || out.Table == nil || aws.StringValue(out.Table.LatestStreamArn) == "" {
+			return false, nil, fmt.Errorf("no current stream for table %q", name)
 		}
-
-		if streamList.LastEvaluatedStreamArn == nil {
-			// end
-			break
-		} else {
-			lastEvaluateString = streamList.LastEvaluatedStreamArn
+		if spec := out.Table.StreamSpecification; spec != nil && !aws.BoolValue(spec.StreamEnabled) {
+			return false, nil, fmt.Errorf("stream disabled for table %q", name)
 		}
+		stream := &dynamodbstreams.Stream{
+			TableName:   aws.String(name),
+			StreamArn:   out.Table.LatestStreamArn,
+			StreamLabel: out.Table.LatestStreamLabel,
+		}
+		ok, err := CheckSingleStream(stream, dynamoStreams, ckptMap)
+		if err != nil || !ok {
+			return false, nil, err
+		}
+		streamMap[name] = stream
 	}
 
 	for key := range ckptMap {
@@ -127,7 +108,8 @@ func CheckSingleStream(stream *dynamodbstreams.Stream, dynamoStreams *dynamodbst
 			return false, fmt.Errorf("describe stream[%v] with table[%v] failed[%v]", stream.StreamArn,
 				stream.TableName, err)
 		}
-		if aws.StringValue(describeResult.StreamDescription.StreamStatus) != dynamodbstreams.StreamStatusEnabled {
+		if describeResult == nil || describeResult.StreamDescription == nil ||
+			aws.StringValue(describeResult.StreamDescription.StreamStatus) != dynamodbstreams.StreamStatusEnabled {
 			// stream is disabled
 			return false, nil
 		}
