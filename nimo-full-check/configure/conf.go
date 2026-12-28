@@ -18,7 +18,7 @@ var Opts struct {
 	//IndexUser             bool   `long:"indexUser" description:"enable compare user index"`
 	FilterCollectionWhite string `long:"filterCollectionWhite" default:"" description:"only compare the given tables, split by ';'"`
 	FilterCollectionBlack string `long:"filterCollectionBlack" default:"" description:"do not compare the given tables, split by ';'"`
-	ConvertType           string `short:"c" long:"convertType" default:"change" description:"convert type"`
+	ConvertType           string `short:"c" long:"convertType" default:"mchange" description:"convert type"`
 	CheckMode             string `short:"m" long:"checkMode" default:"dynamodb" description:"check mode: mongodb (use mongodb as baseline, check dynamodb) or dynamodb (use dynamodb as baseline, check mongodb)"`
 	Version               bool   `short:"v" long:"version" description:"print version"`
 }

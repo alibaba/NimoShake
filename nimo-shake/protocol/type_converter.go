@@ -170,31 +170,41 @@ func (tc *TypeConverter) convertToDetail(name string, input interface{}) interfa
 	case "NS":
 		list := input.([]interface{})
 
-		var nType reflect.Type
+		// Convert every element first: a set may mix plain integers and
+		// decimals (e.g. {"1", "2.5"}), so the slice type must be picked from
+		// all elements instead of only the first one.
+		converted := make([]interface{}, 0, len(list))
+		allInt := true
 		for _, ele := range list {
 			inner := tc.convertToDetail("N", ele)
-			nType = reflect.TypeOf(inner)
-			break
+			if _, ok := inner.(int); !ok {
+				allInt = false
+			}
+			converted = append(converted, inner)
 		}
 
-		if nType.Name() == "int" {
-
+		if allInt {
 			output := make([]int, 0, len(list))
-			for _, ele := range list {
-				inner := tc.convertToDetail("N", ele)
-				output = append(output, inner.(int))
+			for _, ele := range converted {
+				output = append(output, ele.(int))
 			}
-
-			return output
-		} else {
-			output := make([]primitive.Decimal128, 0, len(list))
-			for _, ele := range list {
-				inner := tc.convertToDetail("N", ele)
-				output = append(output, inner.(primitive.Decimal128))
-			}
-
 			return output
 		}
+
+		output := make([]primitive.Decimal128, 0, len(list))
+		for _, ele := range converted {
+			switch v := ele.(type) {
+			case primitive.Decimal128:
+				output = append(output, v)
+			case int:
+				d, err := primitive.ParseDecimal128(strconv.Itoa(v))
+				if err != nil {
+					LOG.Crashf("convert int NS element[%v] to decimal128 failed[%v]", v, err)
+				}
+				output = append(output, d)
+			}
+		}
+		return output
 
 	case "SS":
 		list := input.([]interface{})
