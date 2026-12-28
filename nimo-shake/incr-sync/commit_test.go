@@ -1,6 +1,7 @@
 package incr_sync
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -206,5 +207,27 @@ func TestDurableShardSlots(t *testing.T) {
 	wg.Wait()
 	if len(reached) != 15 || len(slots) != 0 {
 		t.Fatal("open shards held slots")
+	}
+}
+
+type failingReplacement struct {
+	writer.Writer
+}
+
+func (failingReplacement) Insert([]interface{}, []interface{}) error { return nil }
+func (failingReplacement) Update([]interface{}, []interface{}) error { return os.ErrPermission }
+
+func TestDurableFailedReplacement(t *testing.T) {
+	d := testStreamShard(t)
+	d.executorChan = make(chan *ExecuteNode, 2)
+	d.executorChan <- &ExecuteNode{tp: EventInsert, lastSequenceNumber: "102", index: []interface{}{"k"}}
+	d.executorChan <- &ExecuteNode{tp: EventMODIFY, lastSequenceNumber: "103", index: []interface{}{"k"}}
+	close(d.executorChan)
+	if err := d.executeBatches(failingReplacement{}); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("replacement failure lost: %v", err)
+	}
+	cp := d.ckptWriter.(*checkpointStub)
+	if cp.calls != 1 || cp.saved != "102" || d.checkpointPosition != "102" || cp.status == checkpoint.StatusDone {
+		t.Fatalf("failed replacement advanced shard: %+v, cursor %q", cp, d.checkpointPosition)
 	}
 }

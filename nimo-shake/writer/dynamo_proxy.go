@@ -1,8 +1,8 @@
 package writer
 
 import (
-	"fmt"
 	"bytes"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -11,8 +11,8 @@ import (
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/session"
-	LOG "github.com/vinllen/log4go"
 	"github.com/aws/aws-sdk-go/service/dynamodb"
+	LOG "github.com/vinllen/log4go"
 )
 
 type DynamoProxyWriter struct {
@@ -272,9 +272,12 @@ func (dpw *DynamoProxyWriter) Update(input []interface{}, index []interface{}) e
 			UpdateExpression:          aws.String(expressionBuffer.String()),
 			ExpressionAttributeValues: newMap,
 		})
-		if err != nil && utils.DynamoIgnoreError(err, "u", true) {
-			LOG.Warn("%s ignore error[%v] when insert", dpw, err)
-			return nil
+		if err != nil {
+			if utils.DynamoIgnoreError(err, "u", true) {
+				LOG.Warn("%s ignore error[%v] when update", dpw, err)
+				return nil
+			}
+			return err
 		}
 	}
 

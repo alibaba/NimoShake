@@ -248,17 +248,15 @@ func (mcw *MongoCommunityWriter) Update(input []interface{}, index []interface{}
 		models[i] = uom
 	}
 
-	_, err := mcw.conn.Client.Database(mcw.ns.Database).Collection(mcw.ns.Collection).BulkWrite(nil, models)
+	result, err := mcw.conn.Client.Database(mcw.ns.Database).Collection(mcw.ns.Collection).BulkWrite(nil, models)
 	if err != nil {
-		LOG.Warn(err)
-
-		if strings.Contains(err.Error(), "duplicate key error") {
-			return mcw.updateOnInsert(input, index)
-		}
-
 		return err
 	}
-
+	// An unchanged document still counts as a match. Missing a key must
+	// stop the stream before its checkpoint advances past that update.
+	if result == nil || result.MatchedCount+result.UpsertedCount != int64(len(models)) {
+		return fmt.Errorf("replacement did not match or upsert all %d keys", len(models))
+	}
 	return nil
 }
 

@@ -2,6 +2,7 @@ package checkpoint
 
 import (
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,10 +11,20 @@ import (
 )
 
 const (
-	TestMongoAddress    = "mongodb://100.81.164.181:18901"
 	TestCheckpointDb    = "test_checkpoint_db"
 	TestCheckpointTable = "test_checkpoint_table"
 )
+
+func testEnvOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// TestMongoAddress defaults to the legacy internal endpoint; override with
+// NIMO_TEST_CHECKPOINT_TARGET for local 4.4 fixture runs.
+var TestMongoAddress = testEnvOr("NIMO_TEST_CHECKPOINT_TARGET", "mongodb://100.81.164.181:18901")
 
 func TestStatus(t *testing.T) {
 
@@ -94,15 +105,18 @@ func TestCheckpointCRUD(t *testing.T) {
 		}
 
 		err = mongoWriter.Update("test_id", cpkt, TestCheckpointTable)
-		assert.Equal(t, nil, err, "should be equal")
+		assert.EqualError(t, err, "checkpoint missing for shard test_id")
 
 		err = mongoWriter.UpdateWithSet("test_id", map[string]interface{}{
 			"Status": StatusNotProcess,
 		}, TestCheckpointTable)
-		assert.Equal(t, nil, err, "should be equal")
+		assert.EqualError(t, err, "checkpoint missing for shard test_id")
 
 		err = mongoWriter.Insert(cpkt, TestCheckpointTable)
 		assert.Equal(t, nil, err, "should be equal")
+
+		// Matching an unchanged document is a successful write.
+		assert.NoError(t, mongoWriter.Update("test_id", cpkt, TestCheckpointTable))
 
 		ckptRet, err := mongoWriter.Query("test_id", TestCheckpointTable)
 		assert.Equal(t, nil, err, "should be equal")

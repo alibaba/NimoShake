@@ -54,7 +54,7 @@ func CheckCkpt(ckptWriter Writer,
 
 		streamList, err := dynamoStreams.ListStreams(listStreamInput)
 		if err != nil {
-			fmt.Errorf("fetch dynamodb stream list failed[%v]", err)
+			return false, nil, fmt.Errorf("fetch dynamodb stream list failed[%v]", err)
 		}
 
 		// handle stream list, one table may have several streams
@@ -356,7 +356,7 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 					IteratorType:   IteratorTypeAtSequence,
 				}
 
-				LOG.Info("TraverseShard ShardId[%c] FatherId[%v] begin", *node.Shard.ShardId, father)
+				LOG.Info("TraverseShard ShardId[%s] FatherId[%v] begin", *node.Shard.ShardId, father)
 				if node.Shard.SequenceNumberRange.EndingSequenceNumber != nil {
 					// shard already closed
 					ckpt.Status = StatusNoNeedProcess
@@ -376,7 +376,7 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 					// ckpt.ShardIt = *outShardIt.ShardIterator
 					ckpt.ShardIt = InitShardIt
 
-					LOG.Info("TraverseShard noEndsequence ShardId[%c] FatherId[%v] outShardIt[%v]",
+					LOG.Info("TraverseShard noEndsequence ShardId[%s] FatherId[%v] outShardIt[%v]",
 						*node.Shard.ShardId, father, outShardIt)
 					// fetch sequence number based on first record
 					if seq, approximate, err := fetchSeqNumber(outShardIt.ShardIterator, dynamoStreams, node.Table); err != nil {
