@@ -11,6 +11,7 @@ import (
 
 	utils "nimo-shake/common"
 	conf "nimo-shake/configure"
+	"nimo-shake/protocol"
 	"nimo-shake/recovery"
 	"nimo-shake/writer"
 
@@ -23,6 +24,7 @@ import (
 )
 
 type scanJob struct {
+	Format   string
 	Scope    string
 	Complete bool
 }
@@ -86,7 +88,7 @@ func describeSources(src *dynamodb.DynamoDB, names []string) ([]*dynamodb.TableD
 
 // Store only the fingerprint, not connection strings or filter values.
 func scanScope(o conf.Configuration, tables []*dynamodb.TableDescription, targets map[string]string) string {
-	identity := []interface{}{1, o.Version, o.Id, o.SourceRegion, o.SourceEndpointUrl, o.FullReadConcurrency,
+	identity := []interface{}{1, protocol.MChangeFormat, o.Version, o.Id, o.SourceRegion, o.SourceEndpointUrl, o.FullReadConcurrency,
 		o.FullFilterExpression, o.FullFilterAttributeValues, o.ConvertType, o.ConvertId, o.FullEnableIndexUser,
 		o.TargetAddress, targets}
 	for _, t := range tables {
@@ -152,6 +154,9 @@ func Resume() error {
 		}
 	} else if err != nil || job.Complete || job.Scope == "" {
 		return fmt.Errorf("corrupt or completed scan manifest")
+	} else if job.Format != protocol.MChangeFormat {
+		// The old converter may already have rounded non-key fields on completed pages.
+		return fmt.Errorf("missing or incompatible mchange format: start a fresh copy with an empty destination database and a new full.resume.dir")
 	}
 
 	src, err := utils.CreateDynamoSession(o.LogLevel)
@@ -204,7 +209,7 @@ func Resume() error {
 		}
 	}
 	if fresh {
-		job.Scope = scope
+		job = scanJob{Format: protocol.MChangeFormat, Scope: scope}
 		if _, err := recovery.Save(path, job); err != nil {
 			return err
 		}

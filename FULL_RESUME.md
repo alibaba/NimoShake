@@ -50,9 +50,10 @@ and `full.resume.dir` unset for the ordinary pipeline.
   advance when a continuation key exists. Progress is logged per segment.
   This path does not launch the ordinary HTTP progress server.
 - Restart the same binary with the original configuration and state directory.
-  The job checks source table identities, target collection UUIDs, table names,
-  segment count, key mapping, row filter, and connection settings. It rejects
-  completed jobs, unexpected collections and incomplete or corrupt state.
+  The job checks the conversion format, source table identities, target
+  collection UUIDs, table names, segment count, key mapping, row filter and
+  connection settings. It rejects completed jobs, unexpected collections
+  and incomplete or corrupt state.
   Never edit, restore or truncate the target independently of the state.
   Collection UUIDs cannot detect in-place document changes.
 - If interrupted during initialization before `scan.json` was committed,
@@ -60,8 +61,13 @@ and `full.resume.dir` unset for the ordinary pipeline.
   recovery checks before starting a new copy. The resume path never drops
   existing collections or resets incremental checkpoints.
 
-The job uses the installed `mchange` converter. Use a nonempty `convert._id`
-prefix when source items contain `_id`. Unsupported selector names, field
-collisions and lossy floating-point key conversions stop the copy. Check
-payload types and compare all selected rows in both directions before using
-the destination.
+The `mchange-exact-v1` format preserves numeric values in non-key fields as
+well as keys. A manifest without this format may include completed pages
+with rounded numbers. The engine refuses these manifests before connecting
+to either database. Start a fresh copy with an empty destination database
+and a new `full.resume.dir`. Keep the previous target and state together.
+
+Use a nonempty `convert._id` prefix when source items contain `_id`.
+Unsupported selector names, field collisions and lossy floating-point key
+conversions stop the copy. Check payload types and compare all selected rows
+in both directions before using the destination.

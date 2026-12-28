@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	utils "nimo-shake/common"
@@ -133,7 +134,7 @@ func TestResumableReplay(t *testing.T) {
 	conf.Options = resumeOptions(t)
 	keys := []*dynamodb.KeySchemaElement{{AttributeName: aws.String("_id")}, {AttributeName: aws.String("sk")}}
 	rows := []scanItem{
-		{"_id": {S: aws.String("partition")}, "sk": {S: aws.String("1")}},
+		{"_id": {S: aws.String("partition")}, "sk": {S: aws.String("1")}, "amount": {N: aws.String("9007199254740993")}},
 		{"_id": {S: aws.String("partition")}, "sk": {S: aws.String("2")}},
 	}
 	if _, err := replacement(rows[0], append(keys, &dynamodb.KeySchemaElement{AttributeName: aws.String("missing")})); err == nil {
@@ -176,8 +177,39 @@ func TestResumableReplay(t *testing.T) {
 				query.Lookup("sk").StringValue() != *rows[i%2]["sk"].S {
 				mt.Fatal("incorrect replay selector")
 			}
+			// The first row is acknowledged before the second batch fails.
+			// Check its BSON payload both on insert and on replay.
+			if i == 0 || i == 2 {
+				amount := update.Lookup("u", "amount")
+				if n, ok := amount.Int64OK(); !ok || n != 9007199254740993 {
+					mt.Errorf("write %d: expected exact BSON int64, got %v (%s)", i, amount, amount.Type)
+				}
+			}
 		}
 	})
+}
+
+func TestResumableRejectLegacyFormat(t *testing.T) {
+	old := conf.Options
+	defer func() { conf.Options = old }()
+	conf.Options = resumeOptions(t)
+	dir := conf.Options.FullResumeDir
+	if err := recovery.Private(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "scan.json")
+	for _, manifest := range []interface{}{
+		// The previous manifest had no conversion format field.
+		map[string]interface{}{"Scope": "scope", "Complete": false},
+		scanJob{Scope: "scope", Format: "mchange-double-v1"},
+	} {
+		if _, err := recovery.Save(path, manifest); err != nil {
+			t.Fatal(err)
+		}
+		if err := Resume(); err == nil || !strings.Contains(err.Error(), "missing or incompatible mchange format") {
+			t.Fatalf("expected format rejection before connecting to either database, got %v", err)
+		}
+	}
 }
 
 func TestResumableRejectCompletedJob(t *testing.T) {
