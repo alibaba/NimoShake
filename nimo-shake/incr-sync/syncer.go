@@ -169,7 +169,7 @@ func NewDispatcher(id int, shard *utils.ShardNode, ckptWriter checkpoint.Writer,
 	// converter
 	converter := protocol.NewConverter(conf.Options.ConvertType)
 	if converter == nil {
-		LOG.Crashf("table[%s] create converter[%v] failed", conf.Options.ConvertType)
+		LOG.Crashf("table[%s] create converter[%v] failed", ns.Collection, conf.Options.ConvertType)
 	}
 
 	d := &Dispatcher{

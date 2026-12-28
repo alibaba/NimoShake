@@ -2,6 +2,7 @@ package checkpoint
 
 import (
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,10 +11,20 @@ import (
 )
 
 const (
-	TestMongoAddress    = "mongodb://100.81.164.181:18901"
 	TestCheckpointDb    = "test_checkpoint_db"
 	TestCheckpointTable = "test_checkpoint_table"
 )
+
+func testEnvOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// TestMongoAddress defaults to the legacy internal endpoint; override with
+// NIMO_TEST_CHECKPOINT_TARGET for local 4.4 fixture runs.
+var TestMongoAddress = testEnvOr("NIMO_TEST_CHECKPOINT_TARGET", "mongodb://100.81.164.181:18901")
 
 func TestStatus(t *testing.T) {
 
