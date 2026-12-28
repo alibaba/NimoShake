@@ -62,27 +62,26 @@ func Start() {
 		LOG.Crashf("create dynamodb session failed[%v]", err)
 	}
 
-	if err := validateStreamFilter(dynamoSession); err != nil {
-		LOG.Crashf("validate incremental filter failed: %v", err)
-	}
-
 	// create dynamo stream client
 	dynamoStreamSession, err := utils.CreateDynamoStreamSession(conf.Options.LogLevel)
 	if err != nil {
 		LOG.Crashf("create dynamodb stream session failed[%v]", err)
 	}
 
-	LOG.Info("create checkpoint writer: type=%v", conf.Options.CheckpointType)
-	ckptWriter := checkpoint.NewWriter(conf.Options.CheckpointType, conf.Options.CheckpointAddress,
-		conf.Options.CheckpointDb)
-
+	var ckptWriter checkpoint.Writer
 	var skipFull bool
 	var streamMap map[string]*dynamodbstreams.Stream
 	if conf.Options.SyncMode == utils.SyncModeAll {
+		ckptWriter = checkpoint.NewWriter(conf.Options.CheckpointType, conf.Options.CheckpointAddress, conf.Options.CheckpointDb)
 		LOG.Info("------------------------check checkpoint------------------------")
+		if err := validateStreamFilter(dynamoSession); err != nil {
+			LOG.Crashf("validate incremental filter failed: %v", err)
+			return
+		}
 		skipFull, streamMap, err = checkpoint.CheckCkpt(ckptWriter, dynamoStreamSession)
 		if err != nil {
 			LOG.Crashf("check checkpoint failed[%v]", err)
+			return
 		}
 		LOG.Info("------------------------end check checkpoint------------------------")
 	}
@@ -126,8 +125,10 @@ func Start() {
 		}
 
 		// update checkpoint
-		if err := ckptWriter.UpdateStatus(checkpoint.CheckpointStatusValueFullSync); err != nil {
-			LOG.Crashf("set checkpoint to [%v] failed[%v]", checkpoint.CheckpointStatusValueFullSync, err)
+		if ckptWriter != nil {
+			if err := ckptWriter.UpdateStatus(checkpoint.CheckpointStatusValueFullSync); err != nil {
+				LOG.Crashf("set checkpoint to [%v] failed[%v]", checkpoint.CheckpointStatusValueFullSync, err)
+			}
 		}
 
 		LOG.Info("------------------------start full sync------------------------")

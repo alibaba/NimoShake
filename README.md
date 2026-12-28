@@ -33,9 +33,14 @@ number comparisons, `BETWEEN`, string `begins_with`, document paths, parentheses
 and `AND`, `OR`, `NOT`. Unsupported expressions stop the job. Full-only sync
 continues to pass the filter to DynamoDB Scan.
 
-Resuming a checkpoint cannot repair rounded keys or remove previously copied
-rows outside the filter. If affected, or if the filter changes, run a fresh
-full copy into a clean target with a new checkpoint.
+With `sync_mode = all`, the engine records the conversion format in the
+file or MongoDB checkpoint status. Upgrading `mchange` or `change` from a
+release that wrote unversioned checkpoints requires a fresh full copy into
+a clean target with a new checkpoint store. Startup rejects missing or
+incompatible formats before changing the destination or resetting checkpoints.
+Do not edit a checkpoint to bypass this check. Resuming cannot repair
+rounded keys or remove rows copied under a different filter. Start a fresh
+copy if the filter changes.
 
 ## Verify both directions with NimoFullCheck
 

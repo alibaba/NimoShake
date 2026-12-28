@@ -72,7 +72,7 @@ func (fw *FileWriter) FindStatus() (string, error) {
 		return "", err
 	}
 
-	return ret.Value, nil
+	return ret.checkedValue()
 }
 
 // update status
@@ -83,8 +83,9 @@ func (fw *FileWriter) UpdateStatus(status string) error {
 
 	file := fmt.Sprintf("%s/%s", fw.dir, CheckpointStatusTable)
 	input := &Status{
-		Key:   CheckpointStatusKey,
-		Value: status,
+		Key:              CheckpointStatusKey,
+		ConversionFormat: conversionFormat(),
+		Value:            status,
 	}
 
 	val, err := json.Marshal(input)

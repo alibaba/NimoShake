@@ -10,6 +10,9 @@ import (
 	conf "nimo-shake/configure"
 )
 
+// MChangeFormat identifies the on-disk BSON mapping, independent of the binary version.
+const MChangeFormat = "mchange-exact-v1"
+
 type MTypeConverter struct{}
 
 // Set encodes as a BSON array. The checker retains the source shape until comparison.
