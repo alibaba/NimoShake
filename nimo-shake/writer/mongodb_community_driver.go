@@ -3,7 +3,6 @@ package writer
 import (
 	"fmt"
 	utils "nimo-shake/common"
-	"reflect"
 
 	"context"
 	conf "nimo-shake/configure"
@@ -122,7 +121,7 @@ func (mcw *MongoCommunityWriter) WriteBulk(input []interface{}) error {
 
 	_, err := mcw.conn.Client.Database(mcw.ns.Database).Collection(mcw.ns.Collection).BulkWrite(nil, models)
 	if err != nil {
-		if strings.Contains(err.Error(), "duplicate key error") {
+		if mongo.IsDuplicateKeyError(err) {
 			LOG.Warn("%s duplicated document found[%v]. reinsert or update", err, mcw)
 			if !conf.Options.FullExecutorInsertOnDupUpdate || len(mcw.primaryIndexes) == 0 {
 				LOG.Error("full.executor.insert_on_dup_update==[%v], primaryIndexes length[%v]", conf.Options.FullExecutorInsertOnDupUpdate,
@@ -130,30 +129,30 @@ func (mcw *MongoCommunityWriter) WriteBulk(input []interface{}) error {
 				return err
 			}
 
-			// 1. generate index list
+			// Validate the entire batch before retrying. A partial selector
+			// could replace another document with the same partition key.
 			indexList := make([]interface{}, len(input))
 			for i, ele := range input {
 				inputData, ok := ele.(bson2.M)
 				if !ok {
-					inputData = ele.(map[string]interface{})
-					LOG.Debug("inputData type:%v content:%v", reflect.TypeOf(inputData), inputData)
+					inputData, ok = ele.(map[string]interface{})
+					if !ok {
+						return fmt.Errorf("unsupported document type %T", ele)
+					}
 				}
 				index := make(bson2.M, len(mcw.primaryIndexes))
 				for _, primaryIndex := range mcw.primaryIndexes {
-					// currently, we only support convert type == 'convert', so there is no type inside
-					key := *primaryIndex.AttributeName
-					if _, ok := inputData[key]; !ok {
-						LOG.Error("primary key[%v] is not exists on input data[%v]",
-							*primaryIndex.AttributeName, inputData)
-					} else {
-						index[key] = inputData[key]
+					key := conf.ConvertIdFunc(*primaryIndex.AttributeName)
+					if inputData[key] == nil {
+						return fmt.Errorf("missing primary key %q in replacement", key)
 					}
+					if _, exists := index[key]; exists {
+						return fmt.Errorf("duplicate primary key %q after conversion", key)
+					}
+					index[key] = inputData[key]
 				}
 				indexList[i] = index
 			}
-
-			LOG.Debug(indexList)
-
 			return mcw.updateOnInsert(input, indexList)
 		}
 		return fmt.Errorf("%s insert docs with length[%v] into ns[%s] of dest mongo failed[%v]. first doc: %v",
@@ -175,41 +174,16 @@ func (mcw *MongoCommunityWriter) Insert(input []interface{}, index []interface{}
 
 	_, err := mcw.conn.Client.Database(mcw.ns.Database).Collection(mcw.ns.Collection).BulkWrite(nil, models)
 
-	if err != nil {
-		if utils.MongodbIgnoreError(err, "i", false) {
-			LOG.Warn("%s ignore error[%v] when insert", mcw, err)
-			return nil
-		}
-
-		// duplicate key
-		if strings.Contains(err.Error(), "duplicate key error") {
-			if conf.Options.IncreaseExecutorInsertOnDupUpdate {
-				LOG.Warn("%s duplicated document found[%v]. reinsert or update", mcw, err)
-				return mcw.updateOnInsert(input, index)
-			}
-		}
-		return err
+	if mongo.IsDuplicateKeyError(err) && conf.Options.IncreaseExecutorInsertOnDupUpdate {
+		return mcw.updateOnInsert(input, index)
 	}
-	return nil
+	return err
 }
 
 func (mcw *MongoCommunityWriter) updateOnInsert(input []interface{}, index []interface{}) error {
-	// upsert one by one
+	coll := mcw.conn.Client.Database(mcw.ns.Database).Collection(mcw.ns.Collection)
 	for i := range input {
-		LOG.Debug("upsert: selector[%v] update[%v]", index[i], input[i])
-		// _, err := mw.conn.Session.DB(mw.ns.Database).C(mw.ns.Collection).Upsert(index[i], input[i])
-		_, err := mcw.conn.Client.Database(mcw.ns.Database).Collection(mcw.ns.Collection).ReplaceOne(nil, index[i], input[i], mcw.upsertOption)
-		if err != nil {
-			if utils.MongodbIgnoreError(err, "u", true) {
-				LOG.Warn("%s ignore error[%v] when upsert", mcw, err)
-				return nil
-			}
-
-			if strings.Contains(err.Error(), "duplicate key error") {
-				// ignore duplicate key
-				continue
-			}
-
+		if _, err := coll.ReplaceOne(nil, index[i], input[i], mcw.upsertOption); err != nil {
 			return err
 		}
 	}
@@ -248,17 +222,15 @@ func (mcw *MongoCommunityWriter) Update(input []interface{}, index []interface{}
 		models[i] = uom
 	}
 
-	_, err := mcw.conn.Client.Database(mcw.ns.Database).Collection(mcw.ns.Collection).BulkWrite(nil, models)
+	result, err := mcw.conn.Client.Database(mcw.ns.Database).Collection(mcw.ns.Collection).BulkWrite(nil, models)
 	if err != nil {
-		LOG.Warn(err)
-
-		if strings.Contains(err.Error(), "duplicate key error") {
-			return mcw.updateOnInsert(input, index)
-		}
-
 		return err
 	}
-
+	// An unchanged document still counts as a match. Missing a key must
+	// stop the stream before its checkpoint advances past that update.
+	if result == nil || result.MatchedCount+result.UpsertedCount != int64(len(models)) {
+		return fmt.Errorf("replacement did not match or upsert all %d keys", len(models))
+	}
 	return nil
 }
 

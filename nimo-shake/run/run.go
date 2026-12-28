@@ -88,9 +88,14 @@ func Start() {
 	if conf.Options.SyncMode == utils.SyncModeAll {
 		ckptWriter = checkpoint.NewWriter(conf.Options.CheckpointType, conf.Options.CheckpointAddress, conf.Options.CheckpointDb)
 		LOG.Info("------------------------check checkpoint------------------------")
+		if err := validateStreamFilter(dynamoSession); err != nil {
+			LOG.Crashf("validate incremental filter failed: %v", err)
+			return
+		}
 		skipFull, streamMap, err = checkpoint.CheckCkpt(ckptWriter, dynamoStreamSession)
 		if err != nil {
 			LOG.Crashf("check checkpoint failed[%v]", err)
+			return
 		}
 		if skipFull {
 			if err := checkpoint.CheckScope(ckptWriter, tables, streamMap, w.GetSession(), false); err != nil {

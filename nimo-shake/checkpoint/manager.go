@@ -21,6 +21,12 @@ func CheckCkpt(ckptWriter Writer,
 	if err != nil {
 		return false, nil, fmt.Errorf("find checkpoint status failed[%v]", err)
 	}
+	// An interrupted job may leave shard data without a status record.
+	if status == CheckpointStatusValueEmpty && conversionFormat() != "" {
+		if err := RequireFreshStore(ckptWriter); err != nil {
+			return false, nil, fmt.Errorf("%v: %w", formatError(), err)
+		}
+	}
 	// need full sync if status != CheckpointStatusValueIncrSync which means last time sync isn't incr sync
 	if status != CheckpointStatusValueIncrSync {
 		LOG.Info("checkpoint status[%v] != %v, need full sync", status, CheckpointStatusValueIncrSync)

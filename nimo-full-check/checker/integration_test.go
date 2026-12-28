@@ -332,12 +332,45 @@ func TestDocumentCheckerMongoModeMismatch(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Contains(t, string(data), "dynamodb item not found")
 
-	// now return an item with a different value -> compare mismatch branch
+	// Each run owns its diff file. Keep the missing-item report intact.
+	conf.Opts.DiffOutputFile = t.TempDir()
 	f.tables["tbl1"].items = []map[string]interface{}{item("1", "different", "30")}
 	NewDocumentChecker(0, "tbl1", client, conn).Run()
-	data, err = ioutil.ReadFile(filepath.Join(diffDir, "tbl1"))
+	data, err = ioutil.ReadFile(filepath.Join(conf.Opts.DiffOutputFile, "tbl1"))
 	assert.NoError(t, err)
 	assert.Contains(t, string(data), "!=")
+}
+
+func TestExactValuesInBothModes(t *testing.T) {
+	f, client, conn, _, cleanup := setupCheckerEnv(t)
+	defer cleanup()
+
+	row := item("reordered-set", "alice", "30")
+	row["tags"] = map[string]interface{}{"SS": []string{"a", "b"}}
+	f.tables["tbl1"] = newTable("tbl1", []map[string]interface{}{
+		row,
+		item("rounded-number", "bob", "9007199254740993"),
+	})
+	_, err := conn.Client.Database(conf.Opts.Id).Collection("tbl1").InsertMany(context.Background(), []interface{}{
+		bson.M{"id": "reordered-set", "name": "alice", "age": 30, "tags": bson.A{"b", "a"}},
+		bson.M{"id": "rounded-number", "name": "bob", "age": float64(9007199254740992)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mode := range []string{"dynamodb", "mongodb"} {
+		t.Run(mode, func(t *testing.T) {
+			conf.Opts.CheckMode = mode
+			conf.Opts.DiffOutputFile = t.TempDir()
+			NewDocumentChecker(0, "tbl1", client, conn).Run()
+			data, err := ioutil.ReadFile(filepath.Join(conf.Opts.DiffOutputFile, "tbl1"))
+			assert.NoError(t, err)
+			assert.Contains(t, string(data), "rounded-number")
+			assert.Contains(t, string(data), "!=")
+			assert.NotContains(t, string(data), "reordered-set")
+		})
+	}
 }
 
 func TestCheckerRunBothModes(t *testing.T) {

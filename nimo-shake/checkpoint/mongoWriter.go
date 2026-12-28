@@ -42,14 +42,15 @@ func (mw *MongoWriter) FindStatus() (string, error) {
 		}
 		return "", err
 	} else {
-		return query.Value, nil
+		return query.checkedValue()
 	}
 }
 
 func (mw *MongoWriter) UpdateStatus(status string) error {
 	update := Status{
-		Key:   CheckpointStatusKey,
-		Value: status,
+		Key:              CheckpointStatusKey,
+		ConversionFormat: conversionFormat(),
+		Value:            status,
 	}
 
 	opts := options.Update().SetUpsert(true)

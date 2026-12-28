@@ -77,6 +77,9 @@ func sanitizeOptions() error {
 		conf.Opts.QpsFullBatchNum = 128
 	}
 
+	if _, err := shakeUtils.CompileFilter(conf.Opts.FilterExpression, conf.Opts.FilterValues); err != nil {
+		return err
+	}
 	shakeFilter.Init(conf.Opts.FilterCollectionWhite, conf.Opts.FilterCollectionBlack)
 
 	if len(conf.Opts.DiffOutputFile) == 0 {

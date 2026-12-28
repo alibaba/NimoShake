@@ -60,8 +60,9 @@ func (c *Checkpoint) String() string {
 }
 
 type Status struct {
-	Key   string `bson:"Key" json:"Key"`                 // key -> CheckpointStatusKey
-	Value string `bson:"StatusValue" json:"StatusValue"` // CheckpointStatusValueFullSync or CheckpointStatusValueIncrSync
+	ConversionFormat string `bson:"ConversionFormat,omitempty" json:"ConversionFormat,omitempty"`
+	Key              string `bson:"Key" json:"Key"`                 // key -> CheckpointStatusKey
+	Value            string `bson:"StatusValue" json:"StatusValue"` // CheckpointStatusValueFullSync or CheckpointStatusValueIncrSync
 }
 
 /*---------------------------------------*/
