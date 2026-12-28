@@ -40,6 +40,12 @@ func TestDurableFileCheckpoints(t *testing.T) {
 	if reloaded.Insert(&Checkpoint{ShardId: "1"}, table) == nil || reloaded.UpdateWithSet("missing", map[string]interface{}{FieldSeqNum: "3"}, table) == nil {
 		t.Fatal("invalid write accepted")
 	}
+	if reloaded.UpdateWithSet("1", map[string]interface{}{FieldSeqNum: 3}, table) == nil {
+		t.Fatal("non-string sequence silently cleared the checkpoint")
+	}
+	if row, err := NewFileWriter(dir).Query("1", table); err != nil || row.SequenceNumber != "2" {
+		t.Fatal("invalid update changed durable position", row, err)
+	}
 	for _, input := range []string{"{\"ShardId\":\"one\"}", "{\"ShardId\":\"one\"}\n{\"ShardId\":\"one\"}\n"} {
 		if err := ioutil.WriteFile(filepath.Join(dir, table), []byte(input), 0600); err != nil {
 			t.Fatal(err)

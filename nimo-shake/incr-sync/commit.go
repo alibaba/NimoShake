@@ -30,8 +30,10 @@ func (d *Dispatcher) persist(fields map[string]interface{}) error {
 			time.Sleep((50 * time.Millisecond) << uint(attempt-1))
 		}
 		err = d.ckptWriter.UpdateWithSet(*d.shard.Shard.ShardId, fields, d.ns.Collection)
-		if err == nil {
-			return nil
+		// Never convert an ambiguous journal checkpoint into a successful
+		// no-op retry. Resume from the durable position with the page intact.
+		if err == nil || d.log != nil {
+			return err
 		}
 	}
 	return err

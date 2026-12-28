@@ -48,7 +48,7 @@ func testStreamShard(t *testing.T) *Dispatcher {
 func TestDurableCommitOrdering(t *testing.T) {
 	d := testStreamShard(t)
 	cp := d.ckptWriter.(*checkpointStub)
-	cp.failures = 4
+	cp.failures = 1
 	s, err := openSpool(filepath.Join(t.TempDir(), "events"), "", 1)
 	if err != nil {
 		t.Fatal(err)

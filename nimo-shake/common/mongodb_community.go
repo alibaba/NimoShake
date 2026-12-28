@@ -3,12 +3,14 @@ package utils
 import (
 	"context"
 	"fmt"
+	"time"
 
 	LOG "github.com/vinllen/log4go"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 	"go.mongodb.org/mongo-driver/mongo/readconcern"
 	"go.mongodb.org/mongo-driver/mongo/readpref"
+	"go.mongodb.org/mongo-driver/mongo/writeconcern"
 )
 
 type MongoCommunityConn struct {
@@ -18,9 +20,34 @@ type MongoCommunityConn struct {
 }
 
 func NewMongoCommunityConn(url string, connectMode string, timeout bool) (*MongoCommunityConn, error) {
-	clientOps := options.Client().ApplyURI(url)
+	return newMongoConn(url, connectMode, timeout, false)
+}
 
-	clientOps.SetReadConcern(readconcern.New(readconcern.Level("local")))
+func NewMigrationConn(url string, spool bool) (*MongoCommunityConn, error) {
+	return newMongoConn(url, ConnectModePrimary, true, spool)
+}
+
+func JournalWriteConcern() *writeconcern.WriteConcern {
+	journal := true
+	return &writeconcern.WriteConcern{W: "majority", Journal: &journal}
+}
+
+func migrationOptions(url string, spool bool) *options.ClientOptions {
+	clientOps := options.Client().ApplyURI(url)
+	if !spool {
+		return clientOps.SetReadConcern(readconcern.Local())
+	}
+	// Override URI settings for both the target and the checkpoint store.
+	// A local read after an ambiguous write must not cause page eviction.
+	clientOps.SetReadConcern(readconcern.Majority()).SetWriteConcern(JournalWriteConcern())
+	if clientOps.Timeout == nil || *clientOps.Timeout == 0 {
+		clientOps.SetTimeout(60 * time.Second)
+	}
+	return clientOps
+}
+
+func newMongoConn(url, connectMode string, timeout, spool bool) (*MongoCommunityConn, error) {
+	clientOps := migrationOptions(url, spool)
 
 	// read pref
 	if mode, err := readpref.ModeFromString(connectMode); err != nil {

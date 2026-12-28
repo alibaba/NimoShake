@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	utils "nimo-shake/common"
+	conf "nimo-shake/configure"
 
 	LOG "github.com/vinllen/log4go"
 	"go.mongodb.org/mongo-driver/bson"
@@ -20,7 +21,7 @@ type MongoWriter struct {
 }
 
 func NewMongoWriter(address, db string) *MongoWriter {
-	targetConn, err := utils.NewMongoCommunityConn(address, utils.ConnectModePrimary, true)
+	targetConn, err := utils.NewMigrationConn(address, conf.Options.Spool)
 	if err != nil {
 		LOG.Error("create mongodb with address[%v] db[%v] connection error[%v]", address, db, err)
 		return nil
@@ -31,6 +32,10 @@ func NewMongoWriter(address, db string) *MongoWriter {
 		nconn:   targetConn,
 		db:      db,
 	}
+}
+
+func (mw *MongoWriter) Close() {
+	mw.nconn.Close()
 }
 
 func (mw *MongoWriter) FindStatus() (string, error) {
@@ -55,7 +60,10 @@ func (mw *MongoWriter) UpdateStatus(status string) error {
 	opts := options.Update().SetUpsert(true)
 	filter := bson.M{"Key": CheckpointStatusKey}
 	updateStr := bson.M{"$set": update}
-	_, err := mw.nconn.Client.Database(mw.db).Collection(CheckpointStatusTable).UpdateOne(context.TODO(), filter, updateStr, opts)
+	result, err := mw.nconn.Client.Database(mw.db).Collection(CheckpointStatusTable).UpdateOne(context.TODO(), filter, updateStr, opts)
+	if err == nil && (result == nil || result.MatchedCount+result.UpsertedCount != 1) {
+		return fmt.Errorf("unconfirmed checkpoint status update")
+	}
 	return err
 }
 

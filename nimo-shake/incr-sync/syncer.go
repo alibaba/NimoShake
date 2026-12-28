@@ -480,6 +480,20 @@ func (d *Dispatcher) executor() {
 		target = writer.JournalWriter{MongoCommunityWriter: w}
 	}
 
+	if err := d.executeBatches(target); err != nil {
+		LOG.Crashf("%s cannot apply stream batch: %v", d, err)
+		return
+	}
+	if err := d.finishShard(); err != nil {
+		LOG.Crashf("%s cannot finish shard: %v", d, err)
+		return
+	}
+	if d.writeSlots == nil || conf.Options.TargetType != utils.TargetTypeMongo {
+		d.targetWriter.Close()
+	}
+}
+
+func (d *Dispatcher) executeBatches(target writer.Writer) error {
 	for node := range d.executorChan {
 		LOG.Info("%s try write data with length[%v], tp[%v] approximate[%v] [d.executorChan:%d]",
 			d.String(), len(node.index), node.tp, node.approximateCreationDateTime, len(d.executorChan))
@@ -501,23 +515,14 @@ func (d *Dispatcher) executor() {
 			<-d.writeSlots
 		}
 		if err != nil {
-			LOG.Crashf("execute command[%v] failed[%v]", node.tp, err)
-			return
+			return fmt.Errorf("write %s: %w", node.tp, err)
 		}
 		d.metric.AddSuccess(uint64(len(node.index)))
 		if err := d.commit(node); err != nil {
-			LOG.Crashf("%s cannot commit: %v", d, err)
-			return
+			return fmt.Errorf("commit stream position: %w", err)
 		}
 	}
-
-	if err := d.finishShard(); err != nil {
-		LOG.Crashf("%s cannot finish shard: %v", d, err)
-		return
-	}
-	if d.writeSlots == nil || conf.Options.TargetType != utils.TargetTypeMongo {
-		d.targetWriter.Close()
-	}
+	return nil
 }
 
 func RestAPI() {

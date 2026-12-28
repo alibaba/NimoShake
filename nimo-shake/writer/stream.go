@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	utils "nimo-shake/common"
+
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
@@ -31,7 +33,9 @@ func (w JournalWriter) apply(docs, keys []interface{}, remove bool) error {
 			models[i] = mongo.NewReplaceOneModel().SetFilter(key).SetReplacement(docs[i]).SetUpsert(true)
 		}
 	}
-	result, err := w.conn.Client.Database(w.ns.Database).Collection(w.ns.Collection).BulkWrite(context.Background(), models, options.BulkWrite().SetOrdered(true))
+	coll := w.conn.Client.Database(w.ns.Database).Collection(w.ns.Collection,
+		options.Collection().SetWriteConcern(utils.JournalWriteConcern()))
+	result, err := coll.BulkWrite(context.Background(), models, options.BulkWrite().SetOrdered(true))
 	if err != nil {
 		return err
 	}

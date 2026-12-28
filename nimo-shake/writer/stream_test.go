@@ -7,10 +7,13 @@ import (
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
+	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/mongo/writeconcern"
 )
 
 func TestDurableReplayWrites(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock).
+		ClientOptions(options.Client().SetWriteConcern(writeconcern.W1())))
 	mt.Run("ordered replacements and repeatable deletes", func(mt *mtest.T) {
 		w := JournalWriter{&MongoCommunityWriter{ns: utils.NS{Database: "sample", Collection: "items"}, conn: &utils.MongoCommunityConn{Client: mt.Client}}}
 		key := []interface{}{bson.M{"pk": "a", "sk": "b"}}
@@ -21,6 +24,9 @@ func TestDurableReplayWrites(t *testing.T) {
 			mt.Fatal(err)
 		}
 		command := mt.GetStartedEvent().Command
+		if command.Lookup("writeConcern", "w").StringValue() != "majority" || !command.Lookup("writeConcern", "j").Boolean() {
+			mt.Fatal("journal write inherited w=1")
+		}
 		if !command.Lookup("ordered").Boolean() || !command.Lookup("updates", "0", "upsert").Boolean() || command.Lookup("updates", "0", "q", "sk").StringValue() != "b" {
 			mt.Fatal("invalid replacement command")
 		}
@@ -32,6 +38,11 @@ func TestDurableReplayWrites(t *testing.T) {
 		}
 		if w.Insert(doc, key) == nil {
 			mt.Fatal("duplicate key swallowed")
+		}
+		timeout := mtest.CreateWriteConcernErrorResponse(mtest.WriteConcernError{Code: 64, Message: "timeout"})
+		mt.AddMockResponses(append(timeout, bson.E{Key: "n", Value: 1}))
+		if w.Update(doc, key) == nil {
+			mt.Fatal("write concern timeout accepted as a successful match")
 		}
 	})
 }

@@ -250,7 +250,10 @@ func (fw *FileWriter) UpdateWithSet(shardId string, input map[string]interface{}
 				field := reflect.ValueOf(data[i]).Elem().FieldByName(key)
 				switch field.Kind() {
 				case reflect.String:
-					v, _ := val.(string)
+					v, ok := val.(string)
+					if !ok {
+						return fmt.Errorf("invalid value for checkpoint field %s", key)
+					}
 					field.SetString(v)
 				case reflect.Invalid:
 					printData, _ := json.Marshal(data[i])

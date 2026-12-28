@@ -34,6 +34,16 @@ increase.spool_mb = 256
   empty directory on persistent local storage with advisory locking and
   atomic rename. Keep it separate from file checkpoints. Pages contain
   source records in plaintext. Protect the volume and all backups.
+* Journal mode overrides the MongoDB URI's write concern on both the target
+  and checkpoint clients. It requires majority acknowledgement with
+  `j=true` and reads majority-committed state. Use a replica set with a
+  durable voting majority for failover. A single node has no redundancy.
+  Set `timeoutMS` for the overall operation deadline (default 60 seconds).
+* Pages are removed only after the target acknowledges the write and the
+  checkpoint is durable. File checkpoints sync the new file, rename it and
+  sync the parent directory. On a timeout or unknown outcome, processing
+  stops with the page intact. A restart checks the durable position before
+  replaying any remaining writes.
 * While the full copy runs, the reader saves checksummed pages in order,
   including for children waiting on a parent. Target writes wait for the
   full copy. The per-shard limit defaults to 256 MiB. One final page can
@@ -62,5 +72,19 @@ From the `nimo-shake` module directory, run the selected tests only.
 They use temporary files, fake stream responses and MongoDB driver mocks.
 
 ```sh
-go test -mod=readonly -race -count=1 ./incr-sync ./checkpoint ./writer -run '^TestDurable'
+go test -mod=readonly -race -count=1 ./incr-sync ./checkpoint ./writer ./common -run '^TestDurable'
+```
+
+## Optional replica set test
+
+Use only a disposable three-member local replica set named `nimo_test_41`.
+The test checks the loopback member addresses, writes to two unique test
+databases, and steps down the primary between checkpoint acknowledgement
+and journal cleanup. It verifies the data and checkpoint on the new primary
+and drops the test databases. Replace the ports with the three advertised
+ports. The test skips when `NIMO_TEST_REPLICA_URI` is absent.
+
+```sh
+NIMO_TEST_REPLICA_URI='mongodb://127.0.0.1:27021,127.0.0.1:27022,127.0.0.1:27023/?replicaSet=nimo_test_41&w=1' \
+  go test -mod=readonly -count=1 -timeout 180s ./incr-sync -run '^TestDurableReplicaFailover$' -v
 ```
