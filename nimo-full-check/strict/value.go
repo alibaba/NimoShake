@@ -197,7 +197,16 @@ func (c config) sourceKey(doc bson.M, keys []string) row {
 				return nil
 			}
 			attr.B = x.Data
-		case int64, primitive.Decimal128, float64:
+		case float64:
+			// The shortest round-trip decimal can name a different DynamoDB
+			// key. Use its full 38-digit precision and reject any rounding
+			// with the same exactness check as the forward selector.
+			n := strconv.FormatFloat(x, 'g', 38, 64)
+			if value, ok := c.number(n); !ok || value != x {
+				return nil
+			}
+			attr.N = &n
+		case int64, primitive.Decimal128:
 			n := fmt.Sprint(x)
 			attr.N = &n
 		default:

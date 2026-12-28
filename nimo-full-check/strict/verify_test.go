@@ -3,6 +3,7 @@ package strict
 import (
 	"bytes"
 	"errors"
+	"math"
 	"reflect"
 	"testing"
 
@@ -151,6 +152,14 @@ func (f *fixture) GetItem(in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, e
 	if !aws.BoolValue(in.ConsistentRead) || f.fail == "get" {
 		return nil, errors.New("read error")
 	}
+	if original := f.source["pk"]; original != nil && original.N != nil {
+		// GetItem must use the original decimal key, not another decimal
+		// that happens to round to the same double.
+		if aws.StringValue(in.Key["pk"].N) != *original.N {
+			return &dynamodb.GetItemOutput{}, nil
+		}
+		return &dynamodb.GetItemOutput{Item: f.source}, nil
+	}
 	if aws.StringValue(in.Key["pk"].S) == "extra" {
 		return &dynamodb.GetItemOutput{}, nil
 	}
@@ -183,6 +192,47 @@ func (f *fixture) each(visit func(bson.M) error) error {
 		return errors.New("interrupted")
 	}
 	return nil
+}
+
+func TestDoubleKeyBothDirections(t *testing.T) {
+	c := config{Numbers: "double", Filter: "pk > :min", Values: "min```N```0"}
+	for _, tc := range []struct {
+		source string
+		target float64
+		exact  bool
+	}{
+		{"1000000000000000128", 1000000000000000128, true},
+		{"1.000000000931322574615478515625", 1 + 1.0/(1<<30), true},
+		{"9007199254740993", 9007199254740992, false},
+		{"0.1", 0.1, false},
+	} {
+		f := fixture{
+			source: row{"pk": {N: aws.String(tc.source)}},
+			target: []bson.M{{"_id": primitive.NewObjectID(), "pk": tc.target}},
+		}
+		r, err := verify(&f, &f, c, "example", func() {})
+		if tc.exact {
+			if err != nil || r.exit(clean) != clean || f.reads != 1 {
+				t.Errorf("key %s: report=%+v reads=%d err=%v", tc.source, r, f.reads, err)
+			}
+		} else if err == nil || f.reads != 0 {
+			t.Errorf("accepted rounded key %s", tc.source)
+		}
+	}
+}
+
+func TestInvalidDoubleSourceKeys(t *testing.T) {
+	c := config{Numbers: "double"}
+	for _, x := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0.1, math.SmallestNonzeroFloat64, math.MaxFloat64} {
+		if key := c.sourceKey(bson.M{"pk": x}, []string{"pk"}); key != nil {
+			t.Errorf("accepted %v as a DynamoDB key", x)
+		}
+	}
+	for _, x := range []float64{0, -0.5, -1000000000000000128} {
+		if key := c.sourceKey(bson.M{"pk": x}, []string{"pk"}); key == nil {
+			t.Errorf("rejected exact key %v", x)
+		}
+	}
 }
 
 func TestBothDirections(t *testing.T) {
