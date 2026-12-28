@@ -3,29 +3,35 @@ package checker
 import (
 	"testing"
 
+	"nimo-shake/protocol"
+
 	"github.com/stretchr/testify/assert"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-func TestSortSlicesInData(t *testing.T) {
-	assert.Nil(t, sortSlicesInData(nil))
-
-	// []byte must stay untouched
-	b := []byte{3, 2, 1}
-	assert.Equal(t, b, sortSlicesInData(b))
-
-	in := map[string]interface{}{
-		"set": []interface{}{3, 1, 2},
-		"nested": map[string]interface{}{
-			"list": []interface{}{"b", "a"},
-		},
+func TestNestedListAndSetComparison(t *testing.T) {
+	src := map[string]interface{}{
+		"set":    protocol.Set{3, 1, 2},
+		"nested": map[string]interface{}{"list": []interface{}{"b", "a"}},
+		"bytes":  []byte{3, 2, 1},
+		"null":   nil,
 	}
-	out := sortSlicesInData(in).(map[string]interface{})
-	assert.Equal(t, []interface{}{1, 2, 3}, out["set"])
-	nested := out["nested"].(map[string]interface{})
-	assert.Equal(t, []interface{}{"a", "b"}, nested["list"])
-	// input is not mutated in place
-	assert.Equal(t, []interface{}{3, 1, 2}, in["set"])
+	dst := convertToMap(primitive.M{
+		"set":    primitive.A{1, 2, 3},
+		"nested": primitive.M{"list": primitive.A{"b", "a"}},
+		"bytes":  primitive.Binary{Data: []byte{3, 2, 1}},
+		"null":   nil,
+	}).(map[string]interface{})
+
+	// MongoDB represents both sets and lists as arrays. Only sets may be reordered.
+	assert.True(t, equalValue(src, dst))
+	assert.Equal(t, protocol.Set{3, 1, 2}, src["set"])
+	assert.Equal(t, []interface{}{1, 2, 3}, dst["set"])
+	dst["bytes"] = []byte{1, 2, 3}
+	assert.False(t, equalValue(src, dst))
+	dst["bytes"] = []byte{3, 2, 1}
+	dst["nested"].(map[string]interface{})["list"] = []interface{}{"a", "b"}
+	assert.False(t, equalValue(src, dst))
 }
 
 func TestConvertToMap(t *testing.T) {
@@ -43,7 +49,8 @@ func TestConvertToMap(t *testing.T) {
 	assert.Equal(t, map[string]interface{}{"x": 1}, pd["m"])
 
 	oid := primitive.NewObjectID()
-	assert.Equal(t, oid.Hex(), convertToMap(oid))
+	assert.Equal(t, oid, convertToMap(oid))
+	assert.False(t, equalValue(oid.Hex(), convertToMap(oid)))
 
 	bin := primitive.Binary{Subtype: 0, Data: []byte{1, 2}}
 	assert.Equal(t, []byte{1, 2}, convertToMap(bin))
@@ -62,11 +69,11 @@ func TestConvertToMap(t *testing.T) {
 	assert.Equal(t, "scalar", convertToMap("scalar"))
 }
 
-func TestCompareMapDataAndInterIsEqual(t *testing.T) {
+func TestCompareMapAndIgnoreGeneratedID(t *testing.T) {
 	a := map[string]interface{}{
 		"id":  1,
 		"num": int64(5),
-		"set": []interface{}{"b", "a"},
+		"set": protocol.Set{"b", "a"},
 		"nested": map[string]interface{}{
 			"v": 2,
 		},
@@ -74,14 +81,14 @@ func TestCompareMapDataAndInterIsEqual(t *testing.T) {
 	b := map[string]interface{}{
 		"id":  float64(1),
 		"num": float64(5),
-		"set": []interface{}{"a", "b"}, // different order, sorts equal
+		"set": []interface{}{"a", "b"},
 		"nested": map[string]interface{}{
 			"v": int32(2),
 		},
 	}
-	assert.True(t, compareMapData(a, b))
-	assert.False(t, compareMapData(a, map[string]interface{}{"id": 2}))
-	assert.False(t, compareMapData(map[string]interface{}{"x": "str"}, map[string]interface{}{"x": 1}))
+	assert.True(t, equalValue(a, b))
+	assert.False(t, equalValue(a, map[string]interface{}{"id": 2}))
+	assert.False(t, equalValue(map[string]interface{}{"x": "str"}, map[string]interface{}{"x": 1}))
 
 	mongoDoc := map[string]interface{}{"_id": "x", "id": float64(1), "num": float64(5), "set": []interface{}{"a", "b"},
 		"nested": map[string]interface{}{"v": int32(2)}}

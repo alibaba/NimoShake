@@ -59,10 +59,10 @@ func TestMTypeConverter(t *testing.T) {
 	assert.Equal(t, nil, data["nullable"])
 	assert.Equal(t, false, data["enabled"])
 
-	// empty input is still a valid conversion
-	empty, err := conv.Run(map[string]*dynamodb.AttributeValue{})
-	assert.NoError(t, err)
-	assert.Equal(t, RawData{0, map[string]interface{}{}}, empty)
+	// Empty top-level images must not turn into empty replacements.
+	_, err = conv.Run(map[string]*dynamodb.AttributeValue{})
+	assert.Error(t, err)
+	assert.Equal(t, int64(30), data["age"])
 }
 
 func TestRawConverterEdges(t *testing.T) {
@@ -112,4 +112,27 @@ func mustDecimal(t *testing.T, s string) primitive.Decimal128 {
 	v, err := primitive.ParseDecimal128(s)
 	assert.NoError(t, err)
 	return v
+}
+
+func TestTypeConverterNumberSets(t *testing.T) {
+	for _, values := range [][]string{
+		{"1", "9007199254740993"},
+		{"2.5", "9007199254740993"},
+		{"9007199254740993", "2.5"},
+	} {
+		out, err := new(TypeConverter).Run(map[string]*dynamodb.AttributeValue{
+			"prices": {NS: aws.StringSlice(values)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assert.Equal(t, []primitive.Decimal128{
+			mustDecimal(t, values[0]), mustDecimal(t, values[1]),
+		}, out.(RawData).Data.(bson2.M)["prices"])
+	}
+	// Do not fall back to a rounded float for an unrepresentable set member.
+	_, err := new(TypeConverter).Run(map[string]*dynamodb.AttributeValue{
+		"prices": {NS: aws.StringSlice([]string{"1", "12345678901234567890123456789012345"})},
+	})
+	assert.Error(t, err)
 }

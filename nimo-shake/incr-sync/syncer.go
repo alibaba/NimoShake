@@ -162,8 +162,7 @@ func NewDispatcher(id int, shard *utils.ShardNode, ckptWriter checkpoint.Writer,
 	// create target writer
 	targetWriter := writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, ns, conf.Options.LogLevel)
 	if targetWriter == nil {
-		LOG.Crashf("table[%s] create target-writer with type[%v] and address[%v] failed", ns.Collection,
-			conf.Options.TargetType, conf.Options.TargetAddress)
+		LOG.Crashf("table[%s] create target-writer with type[%v] failed", ns.Collection, conf.Options.TargetType)
 	}
 
 	// converter
@@ -402,6 +401,11 @@ type ExecuteNode struct {
 }
 
 func (d *Dispatcher) batcher() {
+	match, err := utils.CompileFilter(conf.Options.FullFilterExpression, conf.Options.FullFilterAttributeValues)
+	if err != nil {
+		LOG.Crashf("invalid incremental filter: %v", err)
+	}
+
 	node := &ExecuteNode{
 		operate: make([]interface{}, 0, BatcherNumber),
 		index:   make([]interface{}, 0, BatcherNumber),
@@ -423,7 +427,7 @@ func (d *Dispatcher) batcher() {
 		}
 
 		if !ok || timeout {
-			if len(node.operate) != 0 || len(node.index) != 0 {
+			if batchNr != 0 {
 				d.executorChan <- node
 				node = &ExecuteNode{
 					tp:      "",
@@ -441,37 +445,51 @@ func (d *Dispatcher) batcher() {
 			continue
 		}
 
-		if *record.EventName != preEvent || batchNr >= BatcherNumber || batchSize >= BatcherSize {
+		event, err := filteredEvent(record, match)
+		if err != nil {
+			LOG.Crashf("%s filter stream record failed: %v", d.String(), err)
+		}
+		if event != preEvent || batchNr >= BatcherNumber || batchSize >= BatcherSize {
 			// need split
-			if len(node.operate) != 0 || len(node.index) != 0 {
+			if batchNr != 0 {
 				// preEvent != ""
 				d.executorChan <- node
 			}
 
 			node = &ExecuteNode{
-				tp:      *record.EventName,
+				tp:      event,
 				operate: make([]interface{}, 0, BatcherNumber), // need fetch data field when type is RawData
 				index:   make([]interface{}, 0, BatcherNumber), // index list
 			}
-			preEvent = *record.EventName
+			preEvent = event
 			batchNr = 0
 			batchSize = 0
+		}
+
+		node.lastSequenceNumber = *record.Dynamodb.SequenceNumber
+		if record.Dynamodb.ApproximateCreationDateTime != nil {
+			node.approximateCreationDateTime = record.Dynamodb.ApproximateCreationDateTime.String()
+		}
+		batchNr += 1
+		if event == skipEvent {
+			d.metric.AddFilter(1)
+			continue
 		}
 
 		// parse index
 		index, err := d.converter.Run(record.Dynamodb.Keys)
 		if err != nil {
-			LOG.Crashf("%s convert parse[%v] failed[%v]", d.String(), record.Dynamodb.Keys, err)
+			LOG.Crashf("%s convert stream key failed[%v]", d.String(), err)
 		}
 
 		// LOG.Info("~~~op[%v] data: %v", *record.EventName, record)
 
 		// batch into list
-		switch *record.EventName {
+		switch event {
 		case EventInsert:
 			value, err := d.converter.Run(record.Dynamodb.NewImage)
 			if err != nil {
-				LOG.Crashf("%s converter do insert meets error[%v]", d.String(), err)
+				LOG.Crashf("%s convert %s image failed[%v]", d.String(), event, err)
 			}
 
 			switch d.targetWriter.(type) {
@@ -487,7 +505,7 @@ func (d *Dispatcher) batcher() {
 		case EventMODIFY:
 			value, err := d.converter.Run(record.Dynamodb.NewImage)
 			if err != nil {
-				LOG.Crashf("%s converter do insert meets error[%v]", d.String(), err)
+				LOG.Crashf("%s convert %s image failed[%v]", d.String(), event, err)
 			}
 
 			switch d.targetWriter.(type) {
@@ -512,13 +530,6 @@ func (d *Dispatcher) batcher() {
 		default:
 			LOG.Crashf("%s unknown event name[%v]", d.String(), *record.EventName)
 		}
-
-		node.lastSequenceNumber = *record.Dynamodb.SequenceNumber
-		if record.Dynamodb.ApproximateCreationDateTime != nil {
-			node.approximateCreationDateTime = record.Dynamodb.ApproximateCreationDateTime.String()
-		}
-		batchNr += 1
-		// batchSize += index.Size
 	}
 
 	LOG.Info("%s batcher exit", d.String())
@@ -550,6 +561,9 @@ func (d *Dispatcher) executor() {
 			d.String(), len(node.index), node.tp, node.approximateCreationDateTime, len(d.executorChan))
 		var err error
 		switch node.tp {
+		case skipEvent:
+			// Advance only after earlier writes have completed, even for a
+			// shard whose records are all filtered out.
 		case EventInsert:
 			err = d.targetWriter.Insert(node.operate, node.index)
 		case EventMODIFY:

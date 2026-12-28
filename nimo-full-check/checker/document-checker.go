@@ -10,57 +10,18 @@ import (
 	"reflect"
 
 	shakeUtils "nimo-shake/common"
+	shakeConf "nimo-shake/configure"
 	"nimo-shake/protocol"
 	shakeQps "nimo-shake/qps"
 
-	"sort"
-
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/service/dynamodb"
-	"github.com/aws/aws-sdk-go/service/dynamodb/dynamodbattribute"
 
-	"github.com/google/go-cmp/cmp"
 	LOG "github.com/vinllen/log4go"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
-
-// sortSlicesInData recursively sorts all slices in the data
-// Used to handle the unordered nature of DynamoDB Set types
-func sortSlicesInData(data interface{}) interface{} {
-	if data == nil {
-		return nil
-	}
-
-	switch v := data.(type) {
-	case map[string]interface{}:
-		result := make(map[string]interface{})
-		for k, val := range v {
-			result[k] = sortSlicesInData(val)
-		}
-		return result
-
-	case []interface{}:
-		// first recursively process each element
-		result := make([]interface{}, len(v))
-		for i, elem := range v {
-			result[i] = sortSlicesInData(elem)
-		}
-		// sort the slice
-		sort.Slice(result, func(i, j int) bool {
-			return fmt.Sprintf("%v", result[i]) < fmt.Sprintf("%v", result[j])
-		})
-		return result
-
-	case []byte:
-		// []byte should not be sorted, keep as is
-		return v
-
-	default:
-		return v
-	}
-}
 
 func convertToMap(data interface{}) interface{} {
 	if data == nil {
@@ -89,22 +50,22 @@ func convertToMap(data interface{}) interface{} {
 		}
 		return result
 
-	case primitive.ObjectID:
-		return v.Hex()
+	case primitive.ObjectID, protocol.Set:
+		return v
 
 	case primitive.Binary:
 		// return binary data directly, let dynamodbattribute.Marshal handle it correctly
 		return v.Data
 
 	case []interface{}:
-		var newSlice []interface{}
+		newSlice := make([]interface{}, 0, len(v))
 		for _, item := range v {
 			newSlice = append(newSlice, convertToMap(item))
 		}
 		return newSlice
 
 	case primitive.A:
-		var newSlice []interface{}
+		newSlice := make([]interface{}, 0, len(v))
 		for _, item := range v {
 			newSlice = append(newSlice, convertToMap(item))
 		}
@@ -127,83 +88,6 @@ func convertToMap(data interface{}) interface{} {
 		}
 		return v
 	}
-}
-
-// compareMapData is a generic map data comparison function
-// Returns whether the two maps are equal
-func compareMapData(dataA, dataB map[string]interface{}) bool {
-
-	opts := cmp.Options{
-		cmp.FilterPath(func(p cmp.Path) bool {
-			if len(p) > 0 {
-				switch p.Last().(type) {
-				case cmp.MapIndex, cmp.SliceIndex:
-					return true
-				}
-			}
-			return false
-		}, cmp.Transformer("NormalizeNumbers", func(in interface{}) interface{} {
-			switch v := in.(type) {
-			case int, int32, int64, float32, float64:
-				return reflect.ValueOf(v).Convert(reflect.TypeOf(float64(0))).Float()
-			default:
-				return in
-			}
-		})),
-	}
-
-	// 1. first perform ordered comparison (strict comparison)
-	if cmp.Equal(dataA, dataB, opts) {
-		LOG.Info("compareMapData: cmp.Equal returned true (but reflect.DeepEqual may have found diff)")
-		return true
-	}
-
-	// 2. if ordered comparison fails, try sorting slices before comparing
-	//    this handles the unordered nature of DynamoDB Set types
-	dataASorted := sortSlicesInData(dataA).(map[string]interface{})
-	dataBSorted := sortSlicesInData(dataB).(map[string]interface{})
-
-	if cmp.Equal(dataASorted, dataBSorted, opts) {
-		// equal after sorting means only Set type order differs, not a real difference
-		return true
-	}
-
-	// 3. real difference, output detailed info (use original data diff for clarity)
-	diff := cmp.Diff(dataA, dataB, opts)
-	LOG.Warn("compareMapData failed, diff:\n%s", diff)
-
-	// output type info for both sides to help locate type mismatch issues
-	for key := range dataA {
-		typeA := fmt.Sprintf("%T", dataA[key])
-		typeB := "N/A"
-		if val, exists := dataB[key]; exists {
-			typeB = fmt.Sprintf("%T", val)
-		}
-		if typeA != typeB {
-			LOG.Warn("  key[%s] type mismatch: src=%s, dst=%s", key, typeA, typeB)
-		}
-	}
-
-	return false
-}
-
-func interIsEqual(dynamoData, convertedMongo interface{}) bool {
-	// remove MongoDB's _id field
-	if m, ok := convertedMongo.(map[string]interface{}); ok {
-		delete(m, "_id")
-	} else {
-		LOG.Warn("don't have _id in mongodb document")
-		return false
-	}
-
-	dynamoMap, okA := dynamoData.(map[string]interface{})
-	mongoMap, okB := convertedMongo.(map[string]interface{})
-	if !okA || !okB {
-		LOG.Warn("data is not map type: dynamoData=%T, mongoData=%T", dynamoData, convertedMongo)
-		return false
-	}
-
-	return compareMapData(dynamoMap, mongoMap)
 }
 
 const (
@@ -301,6 +185,16 @@ func (dc *DocumentChecker) runDynamoDBMode() {
 	dc.executorDynamoDB()
 }
 
+func completePage(input *dynamodb.ScanInput, out *dynamodb.ScanOutput) bool {
+	if out == nil || out.Count == nil || *out.Count != int64(len(out.Items)) {
+		return false
+	}
+	if out.ScannedCount != nil && (*out.ScannedCount < *out.Count || input.FilterExpression == nil && *out.ScannedCount != *out.Count) {
+		return false
+	}
+	return len(out.LastEvaluatedKey) == 0 || !reflect.DeepEqual(out.LastEvaluatedKey, input.ExclusiveStartKey)
+}
+
 func (dc *DocumentChecker) fetcherDynamoDB() {
 	LOG.Info("%s start fetcherDynamoDB", dc.String())
 
@@ -312,21 +206,30 @@ func (dc *DocumentChecker) fetcherDynamoDB() {
 	for {
 		<-qos.Bucket
 
-		out, err := dc.sourceConn.Scan(&dynamodb.ScanInput{
+		input := &dynamodb.ScanInput{
+			ConsistentRead:    aws.Bool(true),
 			TableName:         aws.String(dc.ns.Collection),
 			ExclusiveStartKey: previousKey,
 			Limit:             aws.Int64(conf.Opts.QpsFullBatchNum),
-		})
+		}
+		if conf.Opts.FilterExpression != "" {
+			input.FilterExpression = &conf.Opts.FilterExpression
+			input.ExpressionAttributeValues = shakeUtils.ParseAttributes(conf.Opts.FilterValues)
+		}
+		out, err := dc.sourceConn.Scan(input)
 		if err != nil {
 			// TODO check network error and retry
 			LOG.Crashf("%s fetcher scan failed[%v]", dc.String(), err)
 		}
 
+		if !completePage(input, out) {
+			LOG.Crashf("%s incomplete verification page", dc.String())
+		}
 		// pass result to parser
 		dc.fetcherChan <- out
 
 		previousKey = out.LastEvaluatedKey
-		if previousKey == nil {
+		if len(previousKey) == 0 {
 			// complete
 			break
 		}
@@ -351,7 +254,7 @@ func (dc *DocumentChecker) parserDynamoDB() {
 		for _, ele := range list {
 			out, err := dc.converter.Run(ele)
 			if err != nil {
-				LOG.Crashf("%s parses ele[%v] failed[%v]", dc.String(), ele, err)
+				LOG.Crashf("%s source conversion failed[%v]", dc.String(), err)
 			}
 
 			// sample
@@ -371,7 +274,7 @@ func (dc *DocumentChecker) executorMongo() {
 	LOG.Info("%s start executorMongo", dc.String())
 
 	diffFile := fmt.Sprintf("%s/%s", conf.Opts.DiffOutputFile, dc.ns.Collection)
-	f, err := os.Create(diffFile)
+	f, err := os.OpenFile(diffFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		LOG.Crashf("%s create diff output file[%v] failed", dc.String(), diffFile)
 		return
@@ -383,33 +286,19 @@ func (dc *DocumentChecker) executorMongo() {
 			break
 		}
 
-		//var query map[string]interface{}
-		query := make(map[string]interface{})
-		if dc.primaryKeyWithType.name != "" {
-			// find by union key
-			if conf.Opts.ConvertType == shakeUtils.ConvertMTypeChange {
-				query[dc.primaryKeyWithType.name] = data.Data.(map[string]interface{})[dc.primaryKeyWithType.name]
-			} else {
-				LOG.Crashf("unknown convert type[%v]", conf.Opts.ConvertType)
-			}
+		query, err := dc.mongoKey(data.Data.(map[string]interface{}))
+		if err != nil {
+			recordComparison(f, data.Data, nil, false, err)
+			continue
 		}
-		if dc.sortKeyWithType.name != "" {
-			if conf.Opts.ConvertType == shakeUtils.ConvertMTypeChange {
-				query[dc.sortKeyWithType.name] = data.Data.(map[string]interface{})[dc.sortKeyWithType.name]
-			} else {
-				LOG.Crashf("unknown convert type[%v]", conf.Opts.ConvertType)
-			}
-		}
-
-		LOG.Info("query: %v", query)
 
 		// query
 		var output, outputMap interface{}
 		isSame := true
-		err := dc.mongoClient.Client.Database(dc.ns.Database).Collection(dc.ns.Collection).
+		err = dc.mongoClient.Client.Database(dc.ns.Database).Collection(dc.ns.Collection).
 			FindOne(context.TODO(), query).Decode(&output)
 		if err != nil {
-			err = fmt.Errorf("target query failed[%v][%v][%v]", err, output, query)
+			err = fmt.Errorf("target query failed[%v]", err)
 			LOG.Error("%s %v", dc.String(), err)
 		} else {
 			outputMap = convertToMap(output)
@@ -418,18 +307,13 @@ func (dc *DocumentChecker) executorMongo() {
 			isSame = interIsEqual(dynamoDataConverted, outputMap)
 		}
 
-		inputJson, _ := json.Marshal(data.Data)
-		outputJson, _ := json.Marshal(outputMap)
-		if err != nil {
-			f.WriteString(fmt.Sprintf("compare src[%s] to dst[%s] failed: %v\n", inputJson, outputJson, err))
-		} else if isSame == false {
-			LOG.Warn("compare src[%s] and dst[%s] failed", inputJson, outputJson)
-			f.WriteString(fmt.Sprintf("src[%s] != dst[%s]\n", inputJson, outputJson))
-		}
+		recordComparison(f, data.Data, outputMap, isSame, err)
 	}
 
 	LOG.Info("%s close executorMongo", dc.String())
-	f.Close()
+	if err := f.Close(); err != nil {
+		LOG.Crashf("close difference file failed")
+	}
 
 	// remove file if size == 0
 	if fi, err := os.Stat(diffFile); err != nil {
@@ -463,7 +347,7 @@ func (dc *DocumentChecker) checkOutline() error {
 		return fmt.Errorf("get mongo count failed[%v]", err)
 	}
 
-	if *dynamoCount != cnt {
+	if conf.Opts.FilterExpression == "" && dynamoCount != nil && *dynamoCount != cnt {
 		// return fmt.Errorf("dynamo count[%v] != mongo count[%v]", *dynamoCount, cnt)
 		LOG.Warn("dynamo count[%v] != mongo count[%v]", *dynamoCount, cnt)
 	}
@@ -572,12 +456,16 @@ func (dc *DocumentChecker) parserMongo() {
 	close(dc.parserChan)
 }
 
-// executorDynamoDB performs verification using DynamoDB as baseline
+// executorDynamoDB uses the MongoDB baseline to find extra or changed target documents.
 func (dc *DocumentChecker) executorDynamoDB() {
 	LOG.Info("%s start executorDynamoDB", dc.String())
+	match, err := shakeUtils.CompileFilter(conf.Opts.FilterExpression, conf.Opts.FilterValues)
+	if err != nil {
+		LOG.Crashf("%s invalid row filter", dc.String())
+	}
 
 	diffFile := fmt.Sprintf("%s/%s", conf.Opts.DiffOutputFile, dc.ns.Collection)
-	f, err := os.Create(diffFile)
+	f, err := os.OpenFile(diffFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		LOG.Crashf("%s create diff output file[%v] failed", dc.String(), diffFile)
 		return
@@ -594,85 +482,33 @@ func (dc *DocumentChecker) executorDynamoDB() {
 
 		mongoData := data.Data.(map[string]interface{})
 
-		// build DynamoDB query Key
-		key := make(map[string]*dynamodb.AttributeValue)
-
-		// get primary key value
-		if dc.primaryKeyWithType.name != "" {
-			pkValue := mongoData[dc.primaryKeyWithType.name]
-			av, err := dynamodbattribute.Marshal(pkValue)
-			if err != nil {
-				LOG.Error("%s marshal primary key failed[%v]", dc.String(), err)
-				continue
-			}
-			key[dc.primaryKeyWithType.name] = av
+		key, err := dc.dynamoKey(mongoData)
+		if err != nil {
+			recordComparison(f, mongoData, nil, false, err)
+			continue
 		}
-
-		// get sort key value
-		if dc.sortKeyWithType.name != "" {
-			skValue := mongoData[dc.sortKeyWithType.name]
-			av, err := dynamodbattribute.Marshal(skValue)
-			if err != nil {
-				LOG.Error("%s marshal sort key failed[%v]", dc.String(), err)
-				continue
-			}
-			key[dc.sortKeyWithType.name] = av
-		}
-
-		LOG.Info("query dynamodb with key: %v", key)
 
 		// QPS rate limiting
 		<-qos.Bucket
 
 		// query DynamoDB
 		result, err := dc.sourceConn.GetItem(&dynamodb.GetItemInput{
-			TableName: aws.String(dc.ns.Collection),
-			Key:       key,
+			ConsistentRead: aws.Bool(true),
+			TableName:      aws.String(dc.ns.Collection),
+			Key:            key,
 		})
 
-		var dynamoData map[string]interface{}
-		isSame := true
-
-		if err != nil {
-			err = fmt.Errorf("dynamodb query failed[%v][key:%v]", err, key)
-			LOG.Error("%s %v", dc.String(), err)
-		} else if result.Item == nil {
-			err = fmt.Errorf("dynamodb item not found[key:%v]", key)
-			LOG.Error("%s %v", dc.String(), err)
-		} else {
-			// convert DynamoDB result to map
-			if err := dynamodbattribute.UnmarshalMap(result.Item, &dynamoData); err != nil {
-				LOG.Error("%s unmarshal dynamodb result failed[%v]", dc.String(), err)
-				continue
-			}
-
-			// convert DynamoDB data types, handle special types like []string
-			dynamoDataConverted := convertToMap(dynamoData).(map[string]interface{})
-
-			// compare data (after removing MongoDB's _id field)
-			mongoDataCopy := make(map[string]interface{})
-			for k, v := range mongoData {
-				if k != "_id" {
-					mongoDataCopy[k] = v
-				}
-			}
-
-			isSame = dc.compareData(dynamoDataConverted, mongoDataCopy)
+		var dynamoData interface{}
+		if err == nil {
+			dynamoData, err = dc.sourceDocument(result.Item, match)
 		}
-
-		mongoJson, _ := json.Marshal(mongoData)
-		dynamoJson, _ := json.Marshal(dynamoData)
-
-		if err != nil {
-			f.WriteString(fmt.Sprintf("compare src[%s] to dst[%s] failed: %v\n", mongoJson, dynamoJson, err))
-		} else if !isSame {
-			LOG.Warn("compare src[%s] and dst[%s] failed", mongoJson, dynamoJson)
-			f.WriteString(fmt.Sprintf("src[%s] != dst[%s]\n", mongoJson, dynamoJson))
-		}
+		recordComparison(f, mongoData, dynamoData, err == nil && interIsEqual(dynamoData, mongoData), err)
 	}
 
 	LOG.Info("%s close executorDynamoDB", dc.String())
-	f.Close()
+	if err := f.Close(); err != nil {
+		LOG.Crashf("close difference file failed")
+	}
 
 	// remove file if size == 0
 	if fi, err := os.Stat(diffFile); err != nil {
@@ -685,7 +521,63 @@ func (dc *DocumentChecker) executorDynamoDB() {
 	}
 }
 
-// compareData compares whether two map data are equal
-func (dc *DocumentChecker) compareData(dynamoData, mongoData map[string]interface{}) bool {
-	return compareMapData(dynamoData, mongoData)
+// Reverse lookups must use the same conversion and row scope as the forward scan.
+// A target row outside that scope is an extra row, not a skipped comparison.
+func (dc *DocumentChecker) sourceDocument(item map[string]*dynamodb.AttributeValue, match shakeUtils.Predicate) (interface{}, error) {
+	if len(item) == 0 || match != nil && !match(item) {
+		return nil, fmt.Errorf("dynamodb item not found in the selected scope")
+	}
+	converted, err := dc.converter.Run(item)
+	if err != nil {
+		return nil, err
+	}
+	return converted.(protocol.RawData).Data, nil
+}
+
+func (dc *DocumentChecker) mongoKey(doc map[string]interface{}) (bson.M, error) {
+	key := bson.M{}
+	for _, field := range []string{dc.primaryKeyWithType.name, dc.sortKeyWithType.name} {
+		if field == "" {
+			continue
+		}
+		name := shakeConf.ConvertIdFunc(field)
+		if doc[name] == nil {
+			return nil, fmt.Errorf("missing converted key")
+		}
+		key[name] = doc[name]
+	}
+	return key, nil
+}
+
+func (dc *DocumentChecker) dynamoKey(doc map[string]interface{}) (map[string]*dynamodb.AttributeValue, error) {
+	key := make(map[string]*dynamodb.AttributeValue)
+	for _, field := range []string{dc.primaryKeyWithType.name, dc.sortKeyWithType.name} {
+		if field == "" {
+			continue
+		}
+		attr, err := keyAttribute(doc[shakeConf.ConvertIdFunc(field)])
+		if err != nil {
+			return nil, err
+		}
+		key[field] = attr
+	}
+	return key, nil
+}
+
+// Retain the CLI's diff format for missing, invalid, and unequal documents.
+func recordComparison(f *os.File, baseline, target interface{}, same bool, err error) {
+	if same && err == nil {
+		return
+	}
+	src, _ := json.Marshal(baseline)
+	dst, _ := json.Marshal(target)
+	var writeErr error
+	if err != nil {
+		_, writeErr = fmt.Fprintf(f, "compare src[%s] to dst[%s] failed: %v\n", src, dst, err)
+	} else {
+		_, writeErr = fmt.Fprintf(f, "src[%s] != dst[%s]\n", src, dst)
+	}
+	if writeErr != nil {
+		LOG.Crashf("write difference file failed")
+	}
 }

@@ -18,6 +18,9 @@ type RawConverter struct {
 
 // use dfs to convert to bson.M
 func (rc *RawConverter) Run(input map[string]*dynamodb.AttributeValue) (interface{}, error) {
+	if err := checkRawNames(input); err != nil {
+		return RawData{}, err
+	}
 	v := reflect.ValueOf(input)
 	if output := rc.dfs(v); output == nil {
 		return RawData{}, fmt.Errorf("parse failed, return nil")
@@ -168,4 +171,30 @@ func (rc *RawConverter) convertListToDetailList(name string, input interface{}) 
 		return output
 	}
 	return list
+}
+
+func checkRawNames(input map[string]*dynamodb.AttributeValue) error {
+	if _, ok := input["_id"]; ok && conf.Options.ConvertId != "" {
+		if _, duplicate := input[conf.ConvertIdFunc("_id")]; duplicate {
+			return fmt.Errorf("field name collision after _id conversion")
+		}
+	}
+	for _, v := range input {
+		if err := checkRawValue(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkRawValue(v *dynamodb.AttributeValue) error {
+	if v == nil {
+		return fmt.Errorf("nil attribute")
+	}
+	for _, child := range v.L {
+		if err := checkRawValue(child); err != nil {
+			return err
+		}
+	}
+	return checkRawNames(v.M)
 }
