@@ -62,12 +62,6 @@ func Start() {
 		LOG.Crashf("create dynamodb session failed[%v]", err)
 	}
 
-	// create dynamo stream client
-	dynamoStreamSession, err := utils.CreateDynamoStreamSession(conf.Options.LogLevel)
-	if err != nil {
-		LOG.Crashf("create dynamodb stream session failed[%v]", err)
-	}
-
 	tables, err := utils.FetchTableList(dynamoSession)
 	if err != nil {
 		LOG.Crashf("list source tables failed: %v", err)
@@ -76,14 +70,22 @@ func Start() {
 	if err != nil {
 		LOG.Crashf("invalid migration scope: %v", err)
 	}
+	if conf.Options.SyncMode == utils.SyncModeAll {
+		if err := checkpoint.ValidateTableNames(tables); err != nil {
+			LOG.Crashf("%v", err)
+		}
+	}
+
+	// create dynamo stream client
+	dynamoStreamSession, err := utils.CreateDynamoStreamSession(conf.Options.LogLevel)
+	if err != nil {
+		LOG.Crashf("create dynamodb stream session failed[%v]", err)
+	}
 
 	var ckptWriter checkpoint.Writer
 	var skipFull bool
 	var streamMap map[string]*dynamodbstreams.Stream
 	if conf.Options.SyncMode == utils.SyncModeAll {
-		if err := checkpoint.ValidateTableNames(tables); err != nil {
-			LOG.Crashf("%v", err)
-		}
 		ckptWriter = checkpoint.NewWriter(conf.Options.CheckpointType, conf.Options.CheckpointAddress, conf.Options.CheckpointDb)
 		LOG.Info("------------------------check checkpoint------------------------")
 		skipFull, streamMap, err = checkpoint.CheckCkpt(ckptWriter, dynamoStreamSession)
