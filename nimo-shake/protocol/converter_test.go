@@ -8,7 +8,8 @@ import (
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/service/dynamodb"
 	"github.com/stretchr/testify/assert"
-	"github.com/vinllen/mgo/bson"
+	bson2 "go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 func TestRawConverter(t *testing.T) {
@@ -28,8 +29,8 @@ func TestRawConverter(t *testing.T) {
 		rc := new(RawConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		assert.Equal(t, bson.M{
-			"test": bson.M{
+		assert.Equal(t, bson2.M{
+			"test": bson2.M{
 				"N": "12345",
 			},
 		}, out.(RawData).Data, "should be equal")
@@ -51,11 +52,11 @@ func TestRawConverter(t *testing.T) {
 		rc := new(RawConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		assert.Equal(t, bson.M{
-			"test": bson.M{
+		assert.Equal(t, bson2.M{
+			"test": bson2.M{
 				"N": "12345",
 			},
-			"fuck": bson.M{
+			"fuck": bson2.M{
 				"S": "hello",
 			},
 		}, out.(RawData).Data, "should be equal")
@@ -95,26 +96,26 @@ func TestRawConverter(t *testing.T) {
 		rc := new(RawConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		assert.Equal(t, bson.M{
-			"test": bson.M{
+		assert.Equal(t, bson2.M{
+			"test": bson2.M{
 				"N": "12345",
 			},
-			"fuck": bson.M{
+			"fuck": bson2.M{
 				"S": "hello",
 			},
-			"test-string-list": bson.M{
+			"test-string-list": bson2.M{
 				"SS": []interface{}{"z1", "z2", "z3"},
 			},
-			"test-number-list": bson.M{
+			"test-number-list": bson2.M{
 				"NS": []interface{}{"123", "456", "78999999999999999999999999999"},
 			},
-			"test-bool": bson.M{
+			"test-bool": bson2.M{
 				"BOOL": true,
 			},
-			"test-byte": bson.M{
+			"test-byte": bson2.M{
 				"B": []byte{123, 45, 78, 0, 12},
 			},
-			"test-byte-list": bson.M{
+			"test-byte-list": bson2.M{
 				"BS": [][]byte{
 					{123, 33, 44, 0, 55},
 					{0, 1, 2, 0, 5},
@@ -157,29 +158,29 @@ func TestRawConverter(t *testing.T) {
 		rc := new(RawConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		assert.Equal(t, bson.M{
-			"test": bson.M{
+		assert.Equal(t, bson2.M{
+			"test": bson2.M{
 				"N": "12345",
 			},
-			"test-inner-struct": bson.M{
+			"test-inner-struct": bson2.M{
 				"L": []interface{}{
-					bson.M{
+					bson2.M{
 						"S": "hello-inner",
 						"N": "12345",
 					},
-					bson.M{
+					bson2.M{
 						"SS": []interface{}{"zi1", "zi2", "zi3"},
 					},
 				},
 			},
-			"test-inner-map": bson.M{
-				"M": bson.M{
-					"test": bson.M{
+			"test-inner-map": bson2.M{
+				"M": bson2.M{
+					"test": bson2.M{
 						"N": "12345000",
 					},
 				},
 			},
-			"test-NULL": bson.M{
+			"test-NULL": bson2.M{
 				"NULL": false,
 			},
 		}, out.(RawData).Data, "should be equal")
@@ -203,10 +204,8 @@ func TestTypeConverter(t *testing.T) {
 		rc := new(TypeConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		val, err := bson.ParseDecimal128("12345")
-		assert.Equal(t, nil, err, "should be equal")
-		assert.Equal(t, bson.M{
-			"test": val,
+		assert.Equal(t, bson2.M{
+			"test": 12345,
 		}, out.(RawData).Data, "should be equal")
 	}
 
@@ -229,15 +228,15 @@ func TestTypeConverter(t *testing.T) {
 		rc := new(TypeConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		val, err := bson.ParseDecimal128("123456789101112131415161718192021")
+		val, err := primitive.ParseDecimal128("123456789101112131415161718192021")
 		assert.Equal(t, nil, err, "should be equal")
-		val2, err := bson.ParseDecimal128("3.141592653589793238462643383279")
+		val2, err := primitive.ParseDecimal128("3.141592653589793238462643383279")
 		assert.Equal(t, nil, err, "should be equal")
 		val3, err := strconv.ParseFloat("3.1415926535897932384626433832795012345", 64)
 		assert.Equal(t, nil, err, "should be equal")
-		val3_2, err := bson.ParseDecimal128(fmt.Sprintf("%v", val3))
+		val3_2, err := primitive.ParseDecimal128(fmt.Sprintf("%v", val3))
 		assert.Equal(t, nil, err, "should be equal")
-		assert.Equal(t, bson.M{
+		assert.Equal(t, bson2.M{
 			"test":  val,
 			"test2": val2,
 			"test3": val3_2,
@@ -260,10 +259,8 @@ func TestTypeConverter(t *testing.T) {
 		rc := new(TypeConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		val, err := bson.ParseDecimal128("12345")
-		assert.Equal(t, nil, err, "should be equal")
-		assert.Equal(t, bson.M{
-			"test": val,
+		assert.Equal(t, bson2.M{
+			"test": 12345,
 			"fuck": "hello",
 		}, out.(RawData).Data, "should be equal")
 	}
@@ -302,19 +299,11 @@ func TestTypeConverter(t *testing.T) {
 		rc := new(TypeConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		val, err := bson.ParseDecimal128("12345")
-		assert.Equal(t, nil, err, "should be equal")
-		val2, err := bson.ParseDecimal128("123")
-		assert.Equal(t, nil, err, "should be equal")
-		val3, err := bson.ParseDecimal128("456")
-		assert.Equal(t, nil, err, "should be equal")
-		val4, err := bson.ParseDecimal128("789999999999")
-		assert.Equal(t, nil, err, "should be equal")
-		assert.Equal(t, bson.M{
-			"test":             val,
+		assert.Equal(t, bson2.M{
+			"test":             12345,
 			"fuck":             "hello",
 			"test-string-list": []string{"z1", "z2", "z3"},
-			"test-number-list": []bson.Decimal128{val2, val3, val4},
+			"test-number-list": []int{123, 456, 789999999999},
 			"test-bool":        true,
 			"test-byte":        []byte{123, 45, 78, 0, 12},
 			"test-byte-list": [][]byte{
@@ -368,24 +357,18 @@ func TestTypeConverter(t *testing.T) {
 		rc := new(TypeConverter)
 		out, err := rc.Run(src)
 		assert.Equal(t, nil, err, "should be equal")
-		val, err := bson.ParseDecimal128("12345")
-		assert.Equal(t, nil, err, "should be equal")
-		val2, err := bson.ParseDecimal128("12345000")
-		assert.Equal(t, nil, err, "should be equal")
-		val3, err := bson.ParseDecimal128("567")
-		assert.Equal(t, nil, err, "should be equal")
-		assert.Equal(t, bson.M{
-			"test": val,
+		assert.Equal(t, bson2.M{
+			"test": 12345,
 			"test-inner-struct": []interface{}{
 				"hello-inner",
 				[]string{"zi1", "zi2", "zi3"},
 			},
-			"test-inner-map": bson.M{
-				"test": val2,
+			"test-inner-map": bson2.M{
+				"test": 12345000,
 			},
 			"test-NULL": false,
-			"N": bson.M{
-				"NN": val3,
+			"N": bson2.M{
+				"NN": 567,
 				"M":  "899",
 			},
 		}, out.(RawData).Data, "should be equal")

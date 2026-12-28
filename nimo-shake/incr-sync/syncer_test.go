@@ -2,6 +2,7 @@ package incr_sync
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -20,8 +21,20 @@ import (
 )
 
 const (
-	TestMongoAddress = "mongodb://100.81.164.186:31772,100.81.164.186:31771,100.81.164.186:31773"
+	TestShardId = "test-shard-000"
 )
+
+func testEnvOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// TestMongoAddress defaults to the legacy internal endpoint; override with
+// NIMO_TEST_SYNC_TARGET for local 4.4 fixture runs.
+var TestMongoAddress = testEnvOr("NIMO_TEST_SYNC_TARGET",
+	"mongodb://100.81.164.186:31772,100.81.164.186:31771,100.81.164.186:31773")
 
 func TestBatcher(t *testing.T) {
 	// test batcher
@@ -399,6 +412,11 @@ func TestBatcher_Executor(t *testing.T) {
 		// remove test checkpoint table
 		err := ckpt.DropAll()
 		assert.Equal(t, nil, err, "should be equal")
+		err = ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
+		assert.Equal(t, nil, err, "should be equal")
 
 		targetClient, err := utils.NewMongoConn(TestMongoAddress, utils.ConnectModePrimary, true)
 		assert.Equal(t, nil, err, "should be equal")
@@ -407,6 +425,11 @@ func TestBatcher_Executor(t *testing.T) {
 		assert.Equal(t, true, converter != nil, "should be equal")
 
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,
@@ -480,6 +503,11 @@ func TestBatcher_Executor(t *testing.T) {
 		// remove test checkpoint table
 		err := ckpt.DropAll()
 		assert.Equal(t, nil, err, "should be equal")
+		err = ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
+		assert.Equal(t, nil, err, "should be equal")
 
 		targetClient, err := utils.NewMongoConn(TestMongoAddress, utils.ConnectModePrimary, true)
 		assert.Equal(t, nil, err, "should be equal")
@@ -488,6 +516,11 @@ func TestBatcher_Executor(t *testing.T) {
 		assert.Equal(t, true, converter != nil, "should be equal")
 
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,
@@ -604,6 +637,11 @@ func TestBatcher_Executor(t *testing.T) {
 		// remove test checkpoint table
 		err := ckpt.DropAll()
 		assert.Equal(t, nil, err, "should be equal")
+		err = ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
+		assert.Equal(t, nil, err, "should be equal")
 
 		converter := protocol.NewConverter("raw")
 		assert.Equal(t, true, converter != nil, "should be equal")
@@ -612,6 +650,11 @@ func TestBatcher_Executor(t *testing.T) {
 		assert.Equal(t, nil, err, "should be equal")
 
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,
@@ -741,6 +784,11 @@ func TestBatcher_Executor(t *testing.T) {
 		// remove test checkpoint table
 		err := ckpt.DropAll()
 		assert.Equal(t, nil, err, "should be equal")
+		err = ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
+		assert.Equal(t, nil, err, "should be equal")
 
 		converter := protocol.NewConverter("raw")
 		assert.Equal(t, true, converter != nil, "should be equal")
@@ -757,6 +805,11 @@ func TestBatcher_Executor(t *testing.T) {
 		assert.Equal(t, nil, err, "should be equal")
 
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,
@@ -885,6 +938,11 @@ func TestBatcher_Executor(t *testing.T) {
 		// remove test checkpoint table
 		err := ckpt.DropAll()
 		assert.Equal(t, nil, err, "should be equal")
+		err = ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
+		assert.Equal(t, nil, err, "should be equal")
 
 		converter := protocol.NewConverter("raw")
 		assert.Equal(t, true, converter != nil, "should be equal")
@@ -901,6 +959,11 @@ func TestBatcher_Executor(t *testing.T) {
 		assert.Equal(t, nil, err, "should be equal")
 
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,
@@ -1037,6 +1100,11 @@ func TestBatcher_Executor(t *testing.T) {
 		// remove test checkpoint table
 		err := ckpt.DropAll()
 		assert.Equal(t, nil, err, "should be equal")
+		err = ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
+		assert.Equal(t, nil, err, "should be equal")
 
 		converter := protocol.NewConverter("raw")
 		assert.Equal(t, true, converter != nil, "should be equal")
@@ -1053,6 +1121,11 @@ func TestBatcher_Executor(t *testing.T) {
 		assert.Equal(t, nil, err, "should be equal")
 
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,

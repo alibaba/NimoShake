@@ -267,9 +267,12 @@ func (dpw *DynamoProxyWriter) Update(input []interface{}, index []interface{}) e
 			UpdateExpression:          aws.String(expressionBuffer.String()),
 			ExpressionAttributeValues: newMap,
 		})
-		if err != nil && utils.DynamoIgnoreError(err, "u", true) {
-			LOG.Warn("%s ignore error[%v] when insert", dpw, err)
-			return nil
+		if err != nil {
+			if utils.DynamoIgnoreError(err, "u", true) {
+				LOG.Warn("%s ignore error[%v] when update", dpw, err)
+				return nil
+			}
+			return err
 		}
 	}
 

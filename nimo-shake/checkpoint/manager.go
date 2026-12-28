@@ -353,7 +353,7 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 					IteratorType:   IteratorTypeAtSequence,
 				}
 
-				LOG.Info("TraverseShard ShardId[%c] FatherId[%v] begin", *node.Shard.ShardId, father)
+				LOG.Info("TraverseShard ShardId[%s] FatherId[%v] begin", *node.Shard.ShardId, father)
 				if node.Shard.SequenceNumberRange.EndingSequenceNumber != nil {
 					// shard already closed
 					ckpt.Status = StatusNoNeedProcess
