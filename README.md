@@ -42,6 +42,14 @@ Do not edit a checkpoint to bypass this check. Resuming cannot repair
 rounded keys or remove rows copied under a different filter. Start a fresh
 copy if the filter changes.
 
+**Rollback warning.** Never run an older NimoShake binary against the
+upgraded target or checkpoint store. The legacy MongoDB writer can leave
+the new conversion marker intact while writing rounded keys alongside exact
+ones. Restarting the new binary cannot detect that mix from the marker.
+To roll back, stop the job and restore the **matching pre-upgrade target and
+checkpoints** from the same recovery point, or start a fresh full copy into
+a clean target with a new checkpoint store. In-place downgrade is unsupported.
+
 ## Verify both directions with NimoFullCheck
 
 Use the same database (`-i`), table selection and `convert._id` prefix as

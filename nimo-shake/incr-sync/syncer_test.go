@@ -1,7 +1,9 @@
 package incr_sync
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -15,21 +17,33 @@ import (
 	"github.com/aws/aws-sdk-go/service/dynamodb"
 	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	"github.com/stretchr/testify/assert"
-	"github.com/vinllen/mgo"
-	"github.com/vinllen/mgo/bson"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 const (
-	TestMongoAddress = "mongodb://100.81.164.186:31772,100.81.164.186:31771,100.81.164.186:31773"
+	TestShardId = "test-shard-000"
 )
+
+func testEnvOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// TestMongoAddress defaults to the legacy internal endpoint; override with
+// NIMO_TEST_SYNC_TARGET for local 4.4 fixture runs.
+var TestMongoAddress = testEnvOr("NIMO_TEST_SYNC_TARGET",
+	"mongodb://100.81.164.186:31772,100.81.164.186:31771,100.81.164.186:31773")
 
 func TestBatcher(t *testing.T) {
 	// test batcher
 	var nr int
 
-	conf.Options.TargetType = utils.TargetTypeMongo
-	conf.Options.TargetAddress = TestMongoAddress
-	conf.Options.LogLevel = "info"
+	oldBatchSize := BatcherNumber
+	defer func() { BatcherNumber = oldBatchSize }()
 
 	// simple test
 	{
@@ -45,8 +59,7 @@ func TestBatcher(t *testing.T) {
 			converter:    converter,
 			unitTestStr:  "test",
 		}
-		d.targetWriter = writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, d.ns, conf.Options.LogLevel)
-		d.targetWriter.DropTable()
+		d.targetWriter = &writer.MongoCommunityWriter{}
 
 		go d.batcher()
 
@@ -79,13 +92,9 @@ func TestBatcher(t *testing.T) {
 		assert.Equal(t, "100", node.lastSequenceNumber, "should be equal")
 		assert.Equal(t, 1, len(node.operate), "should be equal")
 
-		timeout := false
-		select {
-		case node = <-d.executorChan:
-		case <-time.After(time.Second * 5):
-			timeout = true
-		}
-		assert.Equal(t, true, timeout, "should be equal")
+		close(d.batchChan)
+		_, more := <-d.executorChan
+		assert.False(t, more, "unexpected extra batch")
 	}
 
 	// test different operate
@@ -102,8 +111,7 @@ func TestBatcher(t *testing.T) {
 			converter:    converter,
 			unitTestStr:  "test",
 		}
-		d.targetWriter = writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, d.ns, conf.Options.LogLevel)
-		d.targetWriter.DropTable()
+		d.targetWriter = &writer.MongoCommunityWriter{}
 
 		go d.batcher()
 		// put 1
@@ -184,13 +192,9 @@ func TestBatcher(t *testing.T) {
 		assert.Equal(t, 1, len(node.index), "should be equal")
 		assert.Equal(t, 0, len(node.operate), "should be equal")
 
-		timeout := false
-		select {
-		case node = <-d.executorChan:
-		case <-time.After(time.Second * 5):
-			timeout = true
-		}
-		assert.Equal(t, true, timeout, "should be equal")
+		close(d.batchChan)
+		_, more := <-d.executorChan
+		assert.False(t, more, "unexpected extra batch")
 	}
 
 	// overpass batch number
@@ -207,8 +211,7 @@ func TestBatcher(t *testing.T) {
 			converter:    converter,
 			unitTestStr:  "test",
 		}
-		d.targetWriter = writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, d.ns, conf.Options.LogLevel)
-		d.targetWriter.DropTable()
+		d.targetWriter = &writer.MongoCommunityWriter{}
 
 		BatcherNumber = 3
 
@@ -311,13 +314,9 @@ func TestBatcher(t *testing.T) {
 		assert.Equal(t, 1, len(node.operate), "should be equal")
 		assert.Equal(t, 1, len(node.index), "should be equal")
 
-		timeout := false
-		select {
-		case node = <-d.executorChan:
-		case <-time.After(time.Second * 5):
-			timeout = true
-		}
-		assert.Equal(t, true, timeout, "should be equal")
+		close(d.batchChan)
+		_, more := <-d.executorChan
+		assert.False(t, more, "unexpected extra batch")
 	}
 
 	// test timeout
@@ -334,8 +333,7 @@ func TestBatcher(t *testing.T) {
 			converter:    converter,
 			unitTestStr:  "test",
 		}
-		d.targetWriter = writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, d.ns, conf.Options.LogLevel)
-		d.targetWriter.DropTable()
+		d.targetWriter = &writer.MongoCommunityWriter{}
 
 		BatcherNumber = 100
 
@@ -371,7 +369,13 @@ func TestBatcher(t *testing.T) {
 		case <-time.After(time.Second * 5):
 			timeout = true
 		}
-		assert.Equal(t, false, timeout, "should be equal")
+		close(d.batchChan)
+		if timeout {
+			t.Fatal("batch did not flush on timeout")
+		}
+		if _, more := <-d.executorChan; more {
+			t.Fatal("unexpected extra batch")
+		}
 		// fmt.Println(node)
 		assert.Equal(t, EventInsert, node.tp, "should be equal")
 		assert.Equal(t, "105", node.lastSequenceNumber, "should be equal")
@@ -383,10 +387,58 @@ func TestBatcher(t *testing.T) {
 func TestBatcher_Executor(t *testing.T) {
 	// test batcher and executor
 	var nr int
+	old := conf.Options
+	defer func() { conf.Options = old }()
+	conf.Options = conf.Configuration{TargetType: utils.TargetTypeMongo, TargetAddress: TestMongoAddress, LogLevel: "info"}
+	ctx := context.Background()
+	targetClient, err := utils.NewMongoCommunityConn(TestMongoAddress, utils.ConnectModePrimary, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer targetClient.Close()
+	db := targetClient.Client.Database(fmt.Sprintf("test_executor_%d", time.Now().UnixNano()))
+	defer db.Drop(ctx)
+	coll := db.Collection("utTestCollection")
+	resetIndex := func() {
+		t.Helper()
+		if err := coll.Drop(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := coll.Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "key0", Value: 1}}, Options: options.Index().SetUnique(true)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookup := func(key, value string) (bson.M, error) {
+		var doc bson.M
+		err := coll.FindOne(ctx, bson.M{key: value}).Decode(&doc)
+		delete(doc, "_id")
+		return doc, err
+	}
 
-	conf.Options.TargetType = utils.TargetTypeMongo
-	conf.Options.TargetAddress = TestMongoAddress
-	conf.Options.LogLevel = "info"
+	// Crashf panics on write failures. Catch only the expected duplicate-key
+	// rejection and verify that the executor did not finish the shard.
+	checkConflict := func(d *Dispatcher, lastOK string) {
+		t.Helper()
+		defer d.targetWriter.Close()
+		func() {
+			defer func() {
+				failure := fmt.Sprint(recover())
+				assert.Contains(t, failure, "MODIFY")
+				assert.Contains(t, failure, "E11000")
+			}()
+			d.executor()
+		}()
+		saved, err := d.ckptWriter.Query(TestShardId, d.ns.Collection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assert.Equal(t, checkpoint.StatusInProcessing, saved.Status)
+		assert.Equal(t, lastOK, d.checkpointPosition)
+		// Periodically flushed checkpoints can lag the in-memory cursor.
+		if saved.SequenceNumber != "" {
+			assert.Equal(t, lastOK, saved.SequenceNumber)
+		}
+	}
 
 	// simple test
 	{
@@ -395,33 +447,34 @@ func TestBatcher_Executor(t *testing.T) {
 
 		utils.InitialLogger("", "info", true)
 
-		ckpt := checkpoint.NewWriter(checkpoint.CheckpointWriterTypeFile, "test-ckpt", "test-db")
-		// remove test checkpoint table
-		err := ckpt.DropAll()
-		assert.Equal(t, nil, err, "should be equal")
-
-		targetClient, err := utils.NewMongoConn(TestMongoAddress, utils.ConnectModePrimary, true)
+		ckpt := checkpoint.NewFileWriter(t.TempDir())
+		err := ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
 		assert.Equal(t, nil, err, "should be equal")
 
 		converter := protocol.NewConverter("raw")
 		assert.Equal(t, true, converter != nil, "should be equal")
 
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,
 			ns: utils.NS{
-				Database:   "utTestDB",
+				Database:   db.Name(),
 				Collection: "utTestCollection",
 			},
 			unitTestStr: "test",
-			metric:      utils.NewMetric(utils.TypeIncr, utils.METRIC_CKPT_TIMES|utils.METRIC_SUCCESS|utils.METRIC_TPS),
+			metric:      new(utils.ReplicationMetric),
 		}
 		d.targetWriter = writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, d.ns, conf.Options.LogLevel)
 		d.targetWriter.DropTable()
-
-		go d.batcher()
-		go d.executor()
 
 		d.batchChan <- &dynamodbstreams.Record{
 			EventName: aws.String(EventInsert),
@@ -446,16 +499,14 @@ func TestBatcher_Executor(t *testing.T) {
 			},
 		}
 
-		// wait executor run
-		time.Sleep(3 * time.Second)
+		close(d.batchChan)
+		d.batcher()
+		d.executor()
 
 		assert.Equal(t, "100", d.checkpointPosition, "should be equal")
 
-		// output := make(bson.M)
 		var output bson.M
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key0.S": "key_value0"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
+		output, err = lookup("key0.S", "key_value0")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"key0": bson.M{
@@ -476,33 +527,34 @@ func TestBatcher_Executor(t *testing.T) {
 
 		utils.InitialLogger("", "info", true)
 
-		ckpt := checkpoint.NewWriter(checkpoint.CheckpointWriterTypeFile, "test-ckpt", "test-db")
-		// remove test checkpoint table
-		err := ckpt.DropAll()
-		assert.Equal(t, nil, err, "should be equal")
-
-		targetClient, err := utils.NewMongoConn(TestMongoAddress, utils.ConnectModePrimary, true)
+		ckpt := checkpoint.NewFileWriter(t.TempDir())
+		err := ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
 		assert.Equal(t, nil, err, "should be equal")
 
 		converter := protocol.NewConverter("raw")
 		assert.Equal(t, true, converter != nil, "should be equal")
 
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,
 			ns: utils.NS{
-				Database:   "utTestDB",
+				Database:   db.Name(),
 				Collection: "utTestCollection",
 			},
 			unitTestStr: "test",
-			metric:      utils.NewMetric(utils.TypeIncr, utils.METRIC_CKPT_TIMES|utils.METRIC_SUCCESS|utils.METRIC_TPS),
+			metric:      new(utils.ReplicationMetric),
 		}
 		d.targetWriter = writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, d.ns, conf.Options.LogLevel)
 		d.targetWriter.DropTable()
-
-		go d.batcher()
-		go d.executor()
 
 		d.batchChan <- &dynamodbstreams.Record{
 			EventName: aws.String(EventInsert),
@@ -567,16 +619,14 @@ func TestBatcher_Executor(t *testing.T) {
 			},
 		}
 
-		// wait executor run
-		time.Sleep(3 * time.Second)
+		close(d.batchChan)
+		d.batcher()
+		d.executor()
 
 		assert.Equal(t, "102", d.checkpointPosition, "should be equal")
 
-		// output := make(bson.M)
 		var output bson.M
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key0.S": "key_value0"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
+		output, err = lookup("key0.S", "key_value0")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"key0": bson.M{
@@ -590,8 +640,8 @@ func TestBatcher_Executor(t *testing.T) {
 			},
 		}, output, "should be equal")
 
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key2.S": "key_value2"}).One(&output)
-		assert.Equal(t, utils.NotFountErr, err.Error(), "should be equal")
+		output, err = lookup("key2.S", "key_value2")
+		assert.Equal(t, mongo.ErrNoDocuments, err)
 	}
 
 	{
@@ -600,33 +650,34 @@ func TestBatcher_Executor(t *testing.T) {
 
 		utils.InitialLogger("", "info", true)
 
-		ckpt := checkpoint.NewWriter(checkpoint.CheckpointWriterTypeFile, "test-ckpt", "test-db")
-		// remove test checkpoint table
-		err := ckpt.DropAll()
+		ckpt := checkpoint.NewFileWriter(t.TempDir())
+		err := ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
 		assert.Equal(t, nil, err, "should be equal")
 
 		converter := protocol.NewConverter("raw")
 		assert.Equal(t, true, converter != nil, "should be equal")
 
-		targetClient, err := utils.NewMongoConn(TestMongoAddress, utils.ConnectModePrimary, true)
-		assert.Equal(t, nil, err, "should be equal")
-
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,
 			ns: utils.NS{
-				Database:   "utTestDB",
+				Database:   db.Name(),
 				Collection: "utTestCollection",
 			},
 			unitTestStr: "test",
-			metric:      utils.NewMetric(utils.TypeIncr, utils.METRIC_CKPT_TIMES|utils.METRIC_SUCCESS|utils.METRIC_TPS),
+			metric:      new(utils.ReplicationMetric),
 		}
 		d.targetWriter = writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, d.ns, conf.Options.LogLevel)
 		d.targetWriter.DropTable()
-
-		go d.batcher()
-		go d.executor()
 
 		d.batchChan <- &dynamodbstreams.Record{
 			EventName: aws.String(EventInsert),
@@ -691,16 +742,14 @@ func TestBatcher_Executor(t *testing.T) {
 			},
 		}
 
-		// wait executor run
-		time.Sleep(3 * time.Second)
+		close(d.batchChan)
+		d.batcher()
+		d.executor()
 
 		assert.Equal(t, "105", d.checkpointPosition, "should be equal")
 
-		// output := make(bson.M)
 		var output bson.M
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key0.S": "key_value0"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
+		output, err = lookup("key0.S", "key_value0")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"key0": bson.M{
@@ -714,9 +763,7 @@ func TestBatcher_Executor(t *testing.T) {
 			},
 		}, output, "should be equal")
 
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key3.S": "key_value3"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
+		output, err = lookup("key3.S", "key_value3")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"key3": bson.M{
@@ -737,40 +784,35 @@ func TestBatcher_Executor(t *testing.T) {
 
 		utils.InitialLogger("", "info", true)
 
-		ckpt := checkpoint.NewWriter(checkpoint.CheckpointWriterTypeFile, "test-ckpt", "test-db")
-		// remove test checkpoint table
-		err := ckpt.DropAll()
+		ckpt := checkpoint.NewFileWriter(t.TempDir())
+		err := ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
 		assert.Equal(t, nil, err, "should be equal")
 
 		converter := protocol.NewConverter("raw")
 		assert.Equal(t, true, converter != nil, "should be equal")
 
-		targetClient, err := utils.NewMongoConn(TestMongoAddress, utils.ConnectModePrimary, true)
-		assert.Equal(t, nil, err, "should be equal")
-		targetClient.Session.DB("utTestDB").C("utTestCollection").DropCollection()
-
-		// create index
-		err = targetClient.Session.DB("utTestDB").C("utTestCollection").EnsureIndex(mgo.Index{
-			Key:    []string{"key0"},
-			Unique: true,
-		})
-		assert.Equal(t, nil, err, "should be equal")
+		resetIndex()
 
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,
 			ns: utils.NS{
-				Database:   "utTestDB",
+				Database:   db.Name(),
 				Collection: "utTestCollection",
 			},
 			unitTestStr: "test",
-			metric:      utils.NewMetric(utils.TypeIncr, utils.METRIC_CKPT_TIMES|utils.METRIC_SUCCESS|utils.METRIC_TPS),
+			metric:      new(utils.ReplicationMetric),
 		}
 		d.targetWriter = writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, d.ns, conf.Options.LogLevel)
-
-		go d.batcher()
-		go d.executor()
 
 		d.batchChan <- &dynamodbstreams.Record{
 			EventName: aws.String(EventInsert),
@@ -838,16 +880,14 @@ func TestBatcher_Executor(t *testing.T) {
 			},
 		}
 
-		// wait executor run
-		time.Sleep(3 * time.Second)
+		close(d.batchChan)
+		d.batcher()
+		d.executor()
 
 		assert.Equal(t, "103", d.checkpointPosition, "should be equal")
 
-		// output := make(bson.M)
 		var output bson.M
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key0.S": "key_value0"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
+		output, err = lookup("key0.S", "key_value0")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"key0": bson.M{
@@ -860,9 +900,7 @@ func TestBatcher_Executor(t *testing.T) {
 				"N": "124",
 			},
 		}, output, "should be equal")
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key0.S": "key_value1"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
+		output, err = lookup("key0.S", "key_value1")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"key0": bson.M{
@@ -881,40 +919,35 @@ func TestBatcher_Executor(t *testing.T) {
 
 		utils.InitialLogger("", "debug", true)
 
-		ckpt := checkpoint.NewWriter(checkpoint.CheckpointWriterTypeFile, "test-ckpt", "test-db")
-		// remove test checkpoint table
-		err := ckpt.DropAll()
+		ckpt := checkpoint.NewFileWriter(t.TempDir())
+		err := ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
 		assert.Equal(t, nil, err, "should be equal")
 
 		converter := protocol.NewConverter("raw")
 		assert.Equal(t, true, converter != nil, "should be equal")
 
-		targetClient, err := utils.NewMongoConn(TestMongoAddress, utils.ConnectModePrimary, true)
-		assert.Equal(t, nil, err, "should be equal")
-		targetClient.Session.DB("utTestDB").C("utTestCollection").DropCollection()
-
-		// create index
-		err = targetClient.Session.DB("utTestDB").C("utTestCollection").EnsureIndex(mgo.Index{
-			Key:    []string{"key0"},
-			Unique: true,
-		})
-		assert.Equal(t, nil, err, "should be equal")
+		resetIndex()
 
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,
 			ns: utils.NS{
-				Database:   "utTestDB",
+				Database:   db.Name(),
 				Collection: "utTestCollection",
 			},
 			unitTestStr: "test",
-			metric:      utils.NewMetric(utils.TypeIncr, utils.METRIC_CKPT_TIMES|utils.METRIC_SUCCESS|utils.METRIC_TPS),
+			metric:      new(utils.ReplicationMetric),
 		}
 		d.targetWriter = writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, d.ns, conf.Options.LogLevel)
-
-		go d.batcher()
-		go d.executor()
 
 		d.batchChan <- &dynamodbstreams.Record{
 			EventName: aws.String(EventInsert),
@@ -986,20 +1019,18 @@ func TestBatcher_Executor(t *testing.T) {
 						N: aws.String("123"),
 					},
 				},
-				SequenceNumber: aws.String("102"),
+				SequenceNumber: aws.String("103"),
 			},
 		}
 
-		// wait executor run
-		time.Sleep(3 * time.Second)
+		// A unique-key conflict on event 103 must leave the committed
+		// position at the end of the successful insert batch.
+		close(d.batchChan)
+		d.batcher()
+		checkConflict(d, "102")
 
-		assert.Equal(t, "102", d.checkpointPosition, "should be equal")
-
-		// output := make(bson.M)
 		var output bson.M
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key0.S": "key_value0"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
+		output, err = lookup("key0.S", "key_value0")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"key0": bson.M{
@@ -1012,9 +1043,7 @@ func TestBatcher_Executor(t *testing.T) {
 				"N": "123",
 			},
 		}, output, "should be equal")
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key0.S": "key_value1"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
+		output, err = lookup("key0.S", "key_value1")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"key0": bson.M{
@@ -1033,40 +1062,35 @@ func TestBatcher_Executor(t *testing.T) {
 
 		utils.InitialLogger("", "info", true)
 
-		ckpt := checkpoint.NewWriter(checkpoint.CheckpointWriterTypeFile, "test-ckpt", "test-db")
-		// remove test checkpoint table
-		err := ckpt.DropAll()
+		ckpt := checkpoint.NewFileWriter(t.TempDir())
+		err := ckpt.Insert(&checkpoint.Checkpoint{
+			ShardId: TestShardId,
+			Status:  checkpoint.StatusInProcessing,
+		}, "utTestCollection")
 		assert.Equal(t, nil, err, "should be equal")
 
 		converter := protocol.NewConverter("raw")
 		assert.Equal(t, true, converter != nil, "should be equal")
 
-		targetClient, err := utils.NewMongoConn(TestMongoAddress, utils.ConnectModePrimary, true)
-		assert.Equal(t, nil, err, "should be equal")
-		targetClient.Session.DB("utTestDB").C("utTestCollection").DropCollection()
-
-		// create index
-		err = targetClient.Session.DB("utTestDB").C("utTestCollection").EnsureIndex(mgo.Index{
-			Key:    []string{"key0"},
-			Unique: true,
-		})
-		assert.Equal(t, nil, err, "should be equal")
+		resetIndex()
 
 		d := &Dispatcher{
+			shard: &utils.ShardNode{
+				Shard: &dynamodbstreams.Shard{ShardId: aws.String(TestShardId)},
+				Table: "utTestCollection",
+			},
+			ckptWriter:   ckpt,
 			batchChan:    make(chan *dynamodbstreams.Record, 100),
 			executorChan: make(chan *ExecuteNode, 100),
 			converter:    converter,
 			ns: utils.NS{
-				Database:   "utTestDB",
+				Database:   db.Name(),
 				Collection: "utTestCollection",
 			},
 			unitTestStr: "test",
-			metric:      utils.NewMetric(utils.TypeIncr, utils.METRIC_CKPT_TIMES|utils.METRIC_SUCCESS|utils.METRIC_TPS),
+			metric:      new(utils.ReplicationMetric),
 		}
 		d.targetWriter = writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress, d.ns, conf.Options.LogLevel)
-
-		go d.batcher()
-		go d.executor()
 
 		d.batchChan <- &dynamodbstreams.Record{
 			EventName: aws.String(EventInsert),
@@ -1158,48 +1182,34 @@ func TestBatcher_Executor(t *testing.T) {
 			},
 		}
 
-		// wait executor run
-		time.Sleep(3 * time.Second)
+		close(d.batchChan)
+		d.batcher()
+		// The failure at 104 must also prevent the queued insert at 105.
+		checkConflict(d, "103")
 
-		assert.Equal(t, "105", d.checkpointPosition, "should be equal")
-
-		// output := make(bson.M)
 		var output bson.M
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key0.S": "v0"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
+		output, err = lookup("key0.S", "v0")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"key0": bson.M{
 				"S": "v0",
 			},
 		}, output, "should be equal")
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key0.S": "v1"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
+		output, err = lookup("key0.S", "v1")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"key0": bson.M{
 				"S": "v1",
 			},
 		}, output, "should be equal")
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key0.S": "v2"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
+		output, err = lookup("key0.S", "v2")
 		assert.Equal(t, nil, err, "should be equal")
 		assert.Equal(t, bson.M{
 			"key0": bson.M{
 				"S": "v2",
 			},
 		}, output, "should be equal")
-		err = targetClient.Session.DB(d.ns.Database).C(d.ns.Collection).Find(bson.M{"key0.S": "v3"}).One(&output)
-		// fmt.Println(output)
-		delete(output, "_id")
-		assert.Equal(t, nil, err, "should be equal")
-		assert.Equal(t, bson.M{
-			"key0": bson.M{
-				"S": "v3",
-			},
-		}, output, "should be equal")
+		_, err = lookup("key0.S", "v3")
+		assert.Equal(t, mongo.ErrNoDocuments, err)
 	}
 }

@@ -1,11 +1,14 @@
 package checkpoint
 
 import (
+	"context"
 	"io/ioutil"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	utils "nimo-shake/common"
 	conf "nimo-shake/configure"
@@ -17,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
 )
 
@@ -136,4 +140,54 @@ func TestConversionFormatMongo(t *testing.T) {
 			mt.Fatal(s, err)
 		}
 	})
+}
+
+// Exercise the rollback hazard from the README against an isolated test database.
+// The conversion marker identifies a format, not every binary that used the job.
+func TestConversionFormatLegacyMongoUpdate(t *testing.T) {
+	url := os.Getenv("NIMO_TEST_CHECKPOINT_TARGET")
+	if url == "" {
+		t.Skip("set NIMO_TEST_CHECKPOINT_TARGET to a disposable MongoDB fixture")
+	}
+	exactJob(t)
+	w := NewMongoWriter(url, "test_rollback_"+primitive.NewObjectID().Hex())
+	if w == nil {
+		t.Fatal("cannot connect to checkpoint fixture")
+	}
+	defer w.nconn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	db := w.nconn.Client.Database(w.db)
+	defer func() {
+		if err := db.Drop(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := w.UpdateStatus(CheckpointStatusValueFullSync); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-upgrade writers used $set with only Key and StatusValue.
+	status := db.Collection(CheckpointStatusTable)
+	key := bson.M{"Key": CheckpointStatusKey}
+	legacy := bson.M{"Key": CheckpointStatusKey, "StatusValue": CheckpointStatusValueIncrSync}
+	result, err := status.UpdateOne(ctx, key, bson.M{"$set": legacy})
+	if err != nil || result.ModifiedCount != 1 {
+		t.Fatalf("legacy update: %v, %v", result, err)
+	}
+	var stored Status
+	if err := status.FindOne(ctx, key).Decode(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Value != CheckpointStatusValueIncrSync || stored.ConversionFormat != protocol.MChangeFormat {
+		t.Fatalf("expected legacy status with retained format, got %+v", stored)
+	}
+
+	// Restoring only an unversioned status cannot make a mixed target safe.
+	if _, err := status.ReplaceOne(ctx, key, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.FindStatus(); err == nil || !strings.Contains(err.Error(), "fresh full copy") {
+		t.Fatalf("unversioned status should require a fresh copy, got %v", err)
+	}
 }
