@@ -19,11 +19,14 @@ import (
 )
 
 const (
+	TestWriteDb            = "test_write_db"
+	TestWriteTable         = "test_write_table"
+	TestDynamoProxyAddress = "http://dds-uf6e2095cd850034.mongodb.rds.aliyuncs.com:3717"
+)
+
+var (
 	TestMongoAddressReplica  = unit_test_common.TestUrl
 	TestMongoAddressSharding = unit_test_common.TestUrlSharding
-	TestWriteDb              = "test_write_db"
-	TestWriteTable           = "test_write_table"
-	TestDynamoProxyAddress   = "http://dds-uf6e2095cd850034.mongodb.rds.aliyuncs.com:3717"
 )
 
 func TestMongo(t *testing.T) {
