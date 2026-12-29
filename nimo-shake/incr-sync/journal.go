@@ -15,7 +15,7 @@ import (
 
 	"github.com/aws/aws-sdk-go/aws"
 	streams "github.com/aws/aws-sdk-go/service/dynamodbstreams"
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 )
 
 // Lock the journal before changing any existing migration state. A populated

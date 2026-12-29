@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/ioutil"
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 	"path/filepath"
 	"reflect"
 	"strings"

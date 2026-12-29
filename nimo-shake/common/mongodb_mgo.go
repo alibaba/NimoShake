@@ -8,7 +8,7 @@ import (
 	"github.com/jinzhu/copier"
 	"github.com/vinllen/mgo"
 	"github.com/vinllen/mgo/bson"
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 )
 
 const (

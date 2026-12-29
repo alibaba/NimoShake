@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 )
 
 const (

@@ -13,7 +13,7 @@ import (
 	shakeFilter "nimo-shake/filter"
 
 	"github.com/jessevdk/go-flags"
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 )
 
 type Exit struct{ Code int }

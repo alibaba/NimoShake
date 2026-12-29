@@ -16,7 +16,7 @@ import (
 	nimo "github.com/gugemichael/nimo4go"
 	bson2 "go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 )
 
 var (

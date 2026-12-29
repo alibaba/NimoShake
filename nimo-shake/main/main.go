@@ -15,7 +15,7 @@ import (
 	"nimo-shake/run"
 
 	"github.com/gugemichael/nimo4go"
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 )
 
 type Exit struct{ Code int }
@@ -62,7 +62,9 @@ func main() {
 		crash(fmt.Sprintf("Configure file %s parse failed. %v", *configuration, err), -2)
 	}
 
-	utils.InitialLogger(conf.Options.LogFile, conf.Options.LogLevel, conf.Options.LogBuffer)
+	if !utils.InitialLogger(conf.Options.LogFile, conf.Options.LogLevel, conf.Options.LogBuffer) {
+		crash(fmt.Sprintf("Initialize logger failed (log.file=%s unusable)", conf.Options.LogFile), -3)
+	}
 
 	// sanitize options
 	if err := sanitizeOptions(); err != nil {

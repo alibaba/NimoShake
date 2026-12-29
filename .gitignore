@@ -30,6 +30,8 @@ src/vendor/*
 test_checkpoint_db
 
 pkg/
+!nimo-shake/pkg/
+!nimo-shake/pkg/log/
 nimo-full-check/bin/
 nimo-shake/bin/
 scripts/hypervisor

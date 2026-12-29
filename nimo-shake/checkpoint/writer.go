@@ -1,7 +1,7 @@
 package checkpoint
 
 import (
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 )
 
 type Writer interface {
