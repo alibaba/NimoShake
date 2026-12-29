@@ -79,6 +79,11 @@ func (f *fsFakeDynamo) serve(w http.ResponseWriter, r *http.Request) {
 		ok(map[string]interface{}{"Items": tbl.items, "Count": len(tbl.items), "ScannedCount": len(tbl.items)})
 	case "UpdateTable":
 		ok(map[string]interface{}{"TableDescription": tbl.desc})
+	case "DeleteTable":
+		f.mu.Lock()
+		delete(f.tables, name)
+		f.mu.Unlock()
+		ok(map[string]interface{}{"TableDescription": tbl.desc})
 	default:
 		w.WriteHeader(400)
 		_ = json.NewEncoder(w).Encode(map[string]string{"__type": "UnknownOperationException", "message": target})
