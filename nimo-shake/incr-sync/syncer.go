@@ -182,34 +182,28 @@ func (d *Dispatcher) String() string {
 	return fmt.Sprintf("dispatcher[%v] table[%v] shard-id[%v]", d.id, d.ns.Collection, *d.shard.Shard.ShardId)
 }
 
-func (d *Dispatcher) waitFatherShardFinished() {
-	// re-check father shard finished
-	var father string
-	if d.shard.Shard.ParentShardId != nil {
-		father = *d.shard.Shard.ParentShardId
+func (d *Dispatcher) waitFatherShardFinished() error {
+	if d.shard.Shard.ParentShardId == nil {
+		return nil
 	}
-
-	LOG.Info("%s begins, check father shard[%v] status", d.String(), father)
-
-	if father != "" {
-		// check father finished
-		for {
-			fatherCkpt, err := d.ckptWriter.Query(father, d.ns.Collection)
-			if err != nil && err.Error() != utils.NotFountErr {
-				LOG.Crashf("%s query father[%v] checkpoint fail[%v]", d.String(), father, err)
-			}
-
-			// err != nil means utils.NotFountErr
-			if err != nil || checkpoint.IsStatusNoNeedProcess(fatherCkpt.Status) {
-				break
-			}
-
-			LOG.Warn("%s father shard[%v] is still running, waiting...", d.String(), father)
-			time.Sleep(WaitFatherFinishInterval * time.Second)
+	parent := *d.shard.Shard.ParentShardId
+	for {
+		cp, err := d.ckptWriter.Query(parent, d.ns.Collection)
+		if err != nil {
+			return fmt.Errorf("cannot verify parent shard %s: %w", parent, err)
 		}
+		if cp == nil || cp.ShardId != parent || cp.StreamArn != "" && cp.StreamArn != d.shard.ShardArn {
+			return fmt.Errorf("invalid checkpoint for parent shard %s", parent)
+		}
+		if checkpoint.IsStatusNoNeedProcess(cp.Status) {
+			return nil
+		}
+		if !checkpoint.IsStatusProcessing(cp.Status) && cp.Status != checkpoint.StatusNotProcess {
+			return fmt.Errorf("unknown status for parent shard %s", parent)
+		}
+		LOG.Warn("%s parent shard[%v] is still running, waiting...", d.String(), parent)
+		time.Sleep(WaitFatherFinishInterval * time.Second)
 	}
-
-	LOG.Info("%s father shard[%v] finished", d.String(), father)
 }
 
 func (d *Dispatcher) Run() {
@@ -469,7 +463,6 @@ func (d *Dispatcher) executor() {
 		}
 	}
 
-	d.waitFatherShardFinished()
 	target := d.targetWriter
 	if d.log != nil {
 		w, ok := target.(*writer.MongoCommunityWriter)
@@ -494,6 +487,10 @@ func (d *Dispatcher) executor() {
 }
 
 func (d *Dispatcher) executeBatches(target writer.Writer) error {
+	// Recheck before consuming even the first batch (including journal replay).
+	if err := d.waitFatherShardFinished(); err != nil {
+		return err
+	}
 	for node := range d.executorChan {
 		LOG.Info("%s try write data with length[%v], tp[%v] approximate[%v] [d.executorChan:%d]",
 			d.String(), len(node.index), node.tp, node.approximateCreationDateTime, len(d.executorChan))

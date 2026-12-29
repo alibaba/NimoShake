@@ -13,6 +13,21 @@ Trimmed data, a missing unfinished shard, or repeated checkpoint failures
 stop processing. A checkpoint is a per-shard acknowledgement, not a global
 consistency or cutover guarantee.
 
+## Missing parent shards
+
+Before the full copy, NimoShake reads all pages of the stream inventory.
+If a child refers to a parent already absent at that point, it saves a
+stream-specific `StatusNoNeedProcess` checkpoint for that parent. Only the
+initial inventory can establish this boundary.
+
+On resume or discovery, an absent parent must have a completed or
+pre-baseline checkpoint. A child checkpoint alone is insufficient. This
+applies with and without the journal, including to older checkpoints.
+If recovery stops with a retention gap, preserve the checkpoint store and
+journal. Restore a verified matching checkpoint set or start a fresh full
+copy into an empty target with a separate checkpoint store and journal.
+Do not mark a missing parent complete by hand.
+
 ## Optional local journal
 
 For a new MongoDB migration with parallel stream capture, set these options
@@ -72,7 +87,7 @@ From the `nimo-shake` module directory, run the selected tests only.
 They use temporary files, fake stream responses and MongoDB driver mocks.
 
 ```sh
-go test -mod=readonly -race -count=1 ./incr-sync ./checkpoint ./writer ./common -run '^TestDurable'
+NIMO_TEST_REPLICA_URI='' go test -mod=readonly -race -count=1 ./incr-sync ./checkpoint ./writer ./common -run '^Test(Durable|MissingParentOnResume|BaselineParent)'
 ```
 
 ## Optional replica set test

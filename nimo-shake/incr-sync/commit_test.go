@@ -164,11 +164,11 @@ func TestDurableCursorRetention(t *testing.T) {
 	if _, err := d.poll("trimmed", c); err == nil || len(reader.iterators) != 1 {
 		t.Fatal("trim silently reset")
 	}
-	if checkCoverage(nil, map[string]*checkpoint.Checkpoint{"9": start}) == nil {
+	if checkCoverage("stream", nil, map[string]*checkpoint.Checkpoint{"9": start}) == nil {
 		t.Fatal("uncommitted shard disappeared")
 	}
 	start.Status = checkpoint.StatusDone
-	if err := checkCoverage(nil, map[string]*checkpoint.Checkpoint{"9": start}); err != nil {
+	if err := checkCoverage("stream", nil, map[string]*checkpoint.Checkpoint{"9": start}); err != nil {
 		t.Fatal(err)
 	}
 }
