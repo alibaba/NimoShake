@@ -26,7 +26,7 @@ func Start() {
 	// check mongodb connection
 	mongoClient, err := shakeUtils.NewMongoCommunityConn(conf.Opts.TargetAddress, shakeUtils.ConnectModePrimary, true)
 	if err != nil {
-		LOG.Crashf("connect mongodb[%v] failed[%v]", conf.Opts.TargetAddress, err)
+		LOG.Crashf("MongoDB connection failed: %v", err)
 	}
 
 	c := checker.NewChecker(dynamoSession, mongoClient)

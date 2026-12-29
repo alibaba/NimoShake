@@ -1,11 +1,11 @@
 package writer
 
 import (
-	"nimo-shake/common"
 	"fmt"
+	"nimo-shake/common"
 
-	LOG "github.com/vinllen/log4go"
 	"github.com/aws/aws-sdk-go/service/dynamodb"
+	LOG "github.com/vinllen/log4go"
 	"github.com/vinllen/mgo"
 	"github.com/vinllen/mgo/bson"
 	"nimo-shake/configure"
@@ -23,7 +23,7 @@ type MongoWriter struct {
 func NewMongoWriter(name, address string, ns utils.NS) *MongoWriter {
 	targetConn, err := utils.NewMongoConn(address, utils.ConnectModePrimary, true)
 	if err != nil {
-		LOG.Error("create mongodb connection error[%v]", err)
+		LOG.Error("MongoDB connection failed (%T)", err)
 		return nil
 	}
 

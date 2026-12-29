@@ -52,7 +52,7 @@ for g in "${goos[@]}"; do
         info="$i/common.Version=$branch"
         info=$info","$goversion
         info=$info","$t
-        $run_builder -ldflags "-X $info" -o "${output}/$i.$g" "./main/main.go"
+        $run_builder -ldflags "-X $info" -o "${output}/$i.$g" "./main"
         echo "build $i successfully!"
         cd ..
         cp "$i/${output}/$i.$g" ${output}/

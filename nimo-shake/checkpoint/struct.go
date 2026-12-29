@@ -112,7 +112,7 @@ func (sim *ShardIteratorMap) Delete(key string) bool {
 /*---------------------------------------*/
 
 func FilterCkptCollection(collection string) bool {
-	return collection == CheckpointStatusTable || filter.IsFilter(collection)
+	return collection == CheckpointStatusTable || collection == scopeFile || filter.IsFilter(collection)
 }
 
 func IsStatusProcessing(status string) bool {

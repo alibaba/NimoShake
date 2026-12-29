@@ -42,18 +42,18 @@ func NewMongoCommunityConn(url string, connectMode string, timeout bool) (*Mongo
 	// connect
 	client, err := mongo.NewClient(clientOps)
 	if err != nil {
-		return nil, fmt.Errorf("new client failed: %v", err)
+		return nil, fmt.Errorf("invalid MongoDB client configuration")
 	}
 	if err := client.Connect(ctx); err != nil {
-		return nil, fmt.Errorf("connect to %s failed: %v", BlockMongoUrlPassword(url, "***"), err)
+		return nil, fmt.Errorf("MongoDB connection failed (%T)", err)
 	}
 
 	// ping
 	if err = client.Ping(ctx, clientOps.ReadPreference); err != nil {
-		return nil, fmt.Errorf("ping to %v failed: %v", BlockMongoUrlPassword(url, "***"), err)
+		return nil, fmt.Errorf("MongoDB ping failed (%T)", err)
 	}
 
-	LOG.Info("New session to %s successfully", BlockMongoUrlPassword(url, "***"))
+	LOG.Info("MongoDB connection established")
 	return &MongoCommunityConn{
 		Client: client,
 		URL:    url,
@@ -61,6 +61,6 @@ func NewMongoCommunityConn(url string, connectMode string, timeout bool) (*Mongo
 }
 
 func (conn *MongoCommunityConn) Close() {
-	LOG.Info("Close client with %s", BlockMongoUrlPassword(conn.URL, "***"))
+	LOG.Info("Closing MongoDB connection")
 	conn.Client.Disconnect(conn.ctx)
 }

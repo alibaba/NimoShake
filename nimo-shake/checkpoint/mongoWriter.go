@@ -22,7 +22,7 @@ type MongoWriter struct {
 func NewMongoWriter(address, db string) *MongoWriter {
 	targetConn, err := utils.NewMongoCommunityConn(address, utils.ConnectModePrimary, true)
 	if err != nil {
-		LOG.Error("create mongodb with address[%v] db[%v] connection error[%v]", address, db, err)
+		LOG.Error("MongoDB checkpoint connection failed: %v", err)
 		return nil
 	}
 

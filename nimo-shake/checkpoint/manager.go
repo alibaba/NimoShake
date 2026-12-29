@@ -13,8 +13,9 @@ import (
 	LOG "github.com/vinllen/log4go"
 )
 
-// check whether need full sync
-func CheckCkpt(ckptWriter Writer,
+// CheckCkpt validates the saved shard positions against the current stream of
+// each pinned table. The caller must also check the returned ARNs with CheckScope.
+func CheckCkpt(ckptWriter Writer, tables []string, db *dynamodb.DynamoDB,
 	dynamoStreams *dynamodbstreams.DynamoDBStreams) (bool, map[string]*dynamodbstreams.Stream, error) {
 	// fetch target checkpoint status table
 	status, err := ckptWriter.FindStatus()
@@ -39,58 +40,32 @@ func CheckCkpt(ckptWriter Writer,
 		LOG.Error("extract checkpoint failed[%v]", err)
 		return false, nil, err
 	}
-	LOG.Info("checkpoint map: %v", ckptMap)
+	LOG.Info("found checkpoints for %d tables", len(ckptMap))
 
-	// fetch source stream shard information
-	/*
-	 * Currently, nimo-shake can't handle DDL like create table and drop table.
-	 * So, if user crate or drop table and restart, nimo-shake will run full-sync.
-	 * Plus, DDL can't be run when nimo-shake starts, no matter in full-sync or
-	 * incr-sync.
-	 */
-	streamMap := make(map[string]*dynamodbstreams.Stream, len(ckptMap))
-	var lastEvaluateString *string = nil
-	for {
-		var listStreamInput *dynamodbstreams.ListStreamsInput
-		if lastEvaluateString != nil {
-			listStreamInput = &dynamodbstreams.ListStreamsInput{ExclusiveStartStreamArn: lastEvaluateString}
-		} else {
-			listStreamInput = &dynamodbstreams.ListStreamsInput{}
-		}
-
-		streamList, err := dynamoStreams.ListStreams(listStreamInput)
+	// ListStreams can include retired streams in any order. Only the ARN
+	// reported by the table can be used to resume its saved positions.
+	streamMap := make(map[string]*dynamodbstreams.Stream, len(tables))
+	for _, name := range tables {
+		out, err := db.DescribeTable(&dynamodb.DescribeTableInput{TableName: aws.String(name)})
 		if err != nil {
-			return false, nil, fmt.Errorf("fetch dynamodb stream list failed[%v]", err)
+			return false, nil, fmt.Errorf("describe table %q for resume: %w", name, err)
 		}
-
-		// handle stream list, one table may have several streams
-		for _, stream := range streamList.Streams {
-			if _, ok := streamMap[*stream.TableName]; ok {
-				continue
-			}
-
-			if filter.IsFilter(*stream.TableName) {
-				LOG.Info("table[%v] filtered", *stream.TableName)
-				continue
-			}
-
-			if exist, err := CheckSingleStream(stream, dynamoStreams, ckptMap); err != nil {
-				return false, nil, err
-			} else if exist {
-				streamMap[*stream.TableName] = stream
-			} else {
-				// need full sync
-				LOG.Warn("table[%v] not exists on checkpoint, need full sync", *stream.TableName)
-				return false, nil, nil
-			}
+		if out == nil || out.Table == nil || aws.StringValue(out.Table.LatestStreamArn) == "" {
+			return false, nil, fmt.Errorf("no current stream for table %q", name)
 		}
-
-		if streamList.LastEvaluatedStreamArn == nil {
-			// end
-			break
-		} else {
-			lastEvaluateString = streamList.LastEvaluatedStreamArn
+		if spec := out.Table.StreamSpecification; spec != nil && !aws.BoolValue(spec.StreamEnabled) {
+			return false, nil, fmt.Errorf("stream disabled for table %q", name)
 		}
+		stream := &dynamodbstreams.Stream{
+			TableName:   aws.String(name),
+			StreamArn:   out.Table.LatestStreamArn,
+			StreamLabel: out.Table.LatestStreamLabel,
+		}
+		ok, err := CheckSingleStream(stream, dynamoStreams, ckptMap)
+		if err != nil || !ok {
+			return false, nil, err
+		}
+		streamMap[name] = stream
 	}
 
 	for key := range ckptMap {
@@ -108,7 +83,7 @@ func CheckSingleStream(stream *dynamodbstreams.Stream, dynamoStreams *dynamodbst
 
 	// check table exists on checkpoint map
 	ckptInnerMap, ok := ckptMap[*stream.TableName]
-	if !ok {
+	if !ok || len(ckptInnerMap) == 0 {
 		LOG.Warn("collection[%v] isn't exist on checkpoint map", *stream.TableName)
 		return false, nil
 	}
@@ -133,7 +108,8 @@ func CheckSingleStream(stream *dynamodbstreams.Stream, dynamoStreams *dynamodbst
 			return false, fmt.Errorf("describe stream[%v] with table[%v] failed[%v]", stream.StreamArn,
 				stream.TableName, err)
 		}
-		if *describeResult.StreamDescription.StreamStatus == "DISABLED" {
+		if describeResult == nil || describeResult.StreamDescription == nil ||
+			aws.StringValue(describeResult.StreamDescription.StreamStatus) != dynamodbstreams.StreamStatusEnabled {
 			// stream is disabled
 			return false, nil
 		}
@@ -162,7 +138,7 @@ func CheckSingleStream(stream *dynamodbstreams.Stream, dynamoStreams *dynamodbst
 			if !IsStatusNoNeedProcess(ckpt.Status) {
 				return false, nil
 			}
-		} else if ckpt.Status == StatusInProcessing && *shard.SequenceNumberRange.StartingSequenceNumber > ckpt.SequenceNumber &&
+		} else if ckpt.Status == StatusInProcessing && sequenceAfter(*shard.SequenceNumberRange.StartingSequenceNumber, ckpt.SequenceNumber) &&
 			ckpt.SequenceNumber != "" {
 			LOG.Warn("collection[%v] with shard[%v] shard.StartingSequenceNumber[%v] > checkpoint.SequenceNumber[%v]",
 				*stream.TableName, key, *shard.SequenceNumberRange.StartingSequenceNumber, ckpt.SequenceNumber)
@@ -183,7 +159,10 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 	}
 
 	// filter
-	sourceTableList = filter.FilterList(sourceTableList)
+	sourceTableList, err = filter.SelectTables(sourceTableList)
+	if err != nil {
+		return nil, err
+	}
 	sourceTableMap := utils.StringListToMap(sourceTableList)
 
 	LOG.Info("traverse current streams")
@@ -205,6 +184,9 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 
 		for _, stream := range streamList.Streams {
 			LOG.Info("check stream with table[%v]", *stream.TableName)
+			if filter.IsFilter(*stream.TableName) {
+				continue
+			}
 			describeStreamResult, err := dynamoStreams.DescribeStream(&dynamodbstreams.DescribeStreamInput{
 				StreamArn: stream.StreamArn,
 			})
@@ -215,11 +197,6 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 
 			if *describeStreamResult.StreamDescription.StreamStatus == "DISABLED" {
 				// stream is disabled
-				continue
-			}
-
-			if filter.IsFilter(*stream.TableName) {
-				LOG.Info("table[%v] filtered", *stream.TableName)
 				continue
 			}
 
@@ -288,16 +265,15 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 			})
 			if preErr != nil {
 				return nil, fmt.Errorf("describe stream[%v] with table[%v] failed[%v]", stream.StreamArn,
-					stream.TableName, err)
+					stream.TableName, preErr)
 			}
-			if *preDescribeStreamResult.StreamDescription.StreamStatus == "DISABLED" {
+			if aws.StringValue(preDescribeStreamResult.StreamDescription.StreamStatus) != dynamodbstreams.StreamStatusEnabled {
 				// stream is disabled
 				LOG.Info("stream with table[%v] disabled", *stream.TableName)
 				continue
 			}
 			if _, ok := sourceCkptTableMap[*stream.TableName]; !ok {
-				LOG.Info("table[%v] already in checkpoint table", *stream.TableName)
-				continue
+				return nil, fmt.Errorf("ambiguous enabled streams for %s", *stream.TableName)
 			}
 			delete(sourceCkptTableMap, *stream.TableName)
 
@@ -337,6 +313,9 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 			}
 			LOG.Info("PrepareFullSyncCkpt table[%v] allShards[%v]", *stream.TableName, allShards)
 
+			if len(allShards) == 0 {
+				return nil, fmt.Errorf("no shards for table %s", *stream.TableName)
+			}
 			// traverse shard
 			LOG.Info("table[%v] doesn't have checkpoint, try to insert", *stream.TableName)
 			rootNode := utils.BuildShardTree(allShards, *stream.TableName,
@@ -382,8 +361,6 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 					// ckpt.ShardIt = *outShardIt.ShardIterator
 					ckpt.ShardIt = InitShardIt
 
-					LOG.Info("TraverseShard noEndsequence ShardId[%s] FatherId[%v] outShardIt[%v]",
-						*node.Shard.ShardId, father, outShardIt)
 					// fetch sequence number based on first record
 					if seq, approximate, err := fetchSeqNumber(outShardIt.ShardIterator, dynamoStreams, node.Table); err != nil {
 						return fmt.Errorf("fetch shard[%v] sequence number failed[%v]", node.Shard.ShardId, err)
@@ -424,33 +401,42 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 		}
 	}
 
+	if len(sourceCkptTableMap) > 0 {
+		return nil, fmt.Errorf("missing enabled streams for %d selected tables", len(sourceCkptTableMap))
+	}
 	return streamMap, nil
 }
 
 // fetch first sequence number based on given shardIt
 func fetchSeqNumber(shardIt *string, dynamoStreams *dynamodbstreams.DynamoDBStreams, table string) (string, string, error) {
-	LOG.Info("fetch sequence number of shard[%v] table[%v]", *shardIt, table)
+	LOG.Info("fetch initial sequence number for table[%v]", table)
 	for i := 0; i < 7; i++ {
 		records, err := dynamoStreams.GetRecords(&dynamodbstreams.GetRecordsInput{
 			ShardIterator: shardIt,
 			Limit:         aws.Int64(1),
 		})
 		if err != nil {
-			// TODO fix err( shardIt is nil after GetRecords)
-			LOG.Error("fetch sequence number of table[%v]: err[%v]", table, err)
-			return "", "", nil
+			return "", "", fmt.Errorf("read starting sequence for %s: %w", table, err)
 		}
 
 		if len(records.Records) > 0 {
-			LOG.Info("fetch sequence number of shard[%v] table[%v]:found", *shardIt, table)
-			return *records.Records[0].Dynamodb.SequenceNumber,
-				records.Records[0].Dynamodb.ApproximateCreationDateTime.String(), nil
+			first := records.Records[0]
+			if first == nil || first.Dynamodb == nil || aws.StringValue(first.Dynamodb.SequenceNumber) == "" {
+				return "", "", fmt.Errorf("missing starting sequence for %s", table)
+			}
+			var when string
+			if ts := first.Dynamodb.ApproximateCreationDateTime; ts != nil {
+				when = ts.String()
+			}
+			return *first.Dynamodb.SequenceNumber, when, nil
+		}
+		if records.NextShardIterator == nil {
+			return "", "", fmt.Errorf("shard closed while preparing %s", table)
 		}
 		time.Sleep(1 * time.Second)
 
 		shardIt = records.NextShardIterator
 	}
-	LOG.Info("fetch sequence number of shard[%v] table[%v]: not found, return empty", *shardIt, table)
 
 	// what if no data? return empty
 	return "", "", nil

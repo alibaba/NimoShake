@@ -200,12 +200,15 @@ func TestCheckTableExists(t *testing.T) {
 	}
 	assert.True(t, renamed)
 
-	// empty branch leaves collection untouched
+	// The default must reject an existing collection before stream setup and again before copying.
 	conf.Options.TargetDBExist = ""
 	_, err = c.Client.Database(conf.Options.Id).Collection("tbl").InsertOne(context.Background(), bson2.M{"id": "3"})
 	assert.NoError(t, err)
-	assert.NoError(t, checkTableExists([]string{"tbl"}, w))
+	assert.NoError(t, CheckEmptyTarget([]string{"other"}, w))
+	assert.Error(t, CheckEmptyTarget([]string{"tbl"}, w))
+	assert.Error(t, checkTableExists([]string{"tbl"}, w))
 	assert.Equal(t, int64(1), mongoDocCount(t, conf.Options.Id, "tbl"))
+	assert.NoError(t, c.Client.Database(conf.Options.Id).Collection("tbl").FindOne(context.Background(), bson2.M{"id": "3"}).Err())
 	w.Close()
 }
 

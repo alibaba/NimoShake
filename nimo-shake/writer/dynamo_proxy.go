@@ -39,12 +39,7 @@ func NewDynamoProxyWriter(name, address string, ns utils.NS, logLevel string) *D
 		return nil
 	}
 
-	var svc *dynamodb.DynamoDB
-	if logLevel == "debug" {
-		svc = dynamodb.New(sess, aws.NewConfig().WithLogLevel(aws.LogDebugWithHTTPBody))
-	} else {
-		svc = dynamodb.New(sess)
-	}
+	svc := dynamodb.New(sess)
 
 	return &DynamoProxyWriter{
 		Name: name,

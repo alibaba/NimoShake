@@ -4,6 +4,9 @@ import (
 	"io/ioutil"
 	"testing"
 
+	utils "nimo-shake/common"
+	conf "nimo-shake/configure"
+
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	"github.com/stretchr/testify/assert"
@@ -26,94 +29,159 @@ func insertCkpt(t *testing.T, w Writer, table, shard, seq, status string) {
 }
 
 func TestCheckCkptStatusShortCircuits(t *testing.T) {
-	f := &fakeDynamo{tables: []string{"t1"}}
-	_, streams, closeFn := newFakeDynamoClients(t, f)
+	f := &fakeDynamo{tables: []string{"orders"}}
+	db, streams, closeFn := newFakeDynamoClients(t, f)
 	defer closeFn()
 
 	w := newFileCkpt(t)
-	skipFull, streamMap, err := CheckCkpt(w, streams)
+	skipFull, streamMap, err := CheckCkpt(w, f.tables, db, streams)
 	assert.NoError(t, err)
 	assert.False(t, skipFull)
 	assert.Nil(t, streamMap)
-	assert.Equal(t, 0, f.count("ListStreams"))
+	assert.Equal(t, 0, f.count("DescribeTable"))
 
 	assert.NoError(t, w.UpdateStatus(CheckpointStatusValueFullSync))
-	skipFull, _, err = CheckCkpt(w, streams)
+	skipFull, _, err = CheckCkpt(w, f.tables, db, streams)
 	assert.NoError(t, err)
 	assert.False(t, skipFull)
-	assert.Equal(t, 0, f.count("ListStreams"))
+	assert.Equal(t, 0, f.count("DescribeTable"))
 }
 
 func TestCheckCkptAndSingleStream(t *testing.T) {
 	f := &fakeDynamo{
-		tables:  []string{"t1"},
-		streams: []map[string]interface{}{newStream("t1", "ENABLED")},
+		tables: []string{"orders"},
+		latest: map[string]string{"orders": streamARN("orders")},
 		describe: map[string]map[string]interface{}{
-			streamARN("t1"): newDescribe("t1", "ENABLED", newShard("shard1", "500", nil)),
+			streamARN("orders"): newDescribe("orders", "ENABLED", newShard("shard1", "500", nil)),
 		},
 	}
-	_, streams, closeFn := newFakeDynamoClients(t, f)
+	db, streams, closeFn := newFakeDynamoClients(t, f)
 	defer closeFn()
 
 	// incr status + stream with no checkpoint entry -> skipFull=false (need full sync)
 	w := newFileCkpt(t)
 	assert.NoError(t, w.UpdateStatus(CheckpointStatusValueIncrSync))
-	skipFull, streamMap, err := CheckCkpt(w, streams)
+	skipFull, streamMap, err := CheckCkpt(w, f.tables, db, streams)
 	assert.NoError(t, err)
 	assert.False(t, skipFull)
 	assert.Empty(t, streamMap)
-	// no streams at all and empty checkpoint map -> skipFull=true (nothing to check)
-	f.mu.Lock()
-	f.streams = nil
-	f.mu.Unlock()
-	skipFull, streamMap, err = CheckCkpt(w, streams)
+
+	// No selected tables and no checkpoint entries means there is nothing to check.
+	skipFull, streamMap, err = CheckCkpt(w, nil, db, streams)
 	assert.NoError(t, err)
 	assert.True(t, skipFull)
 	assert.Empty(t, streamMap)
 
 	// present ckpt ahead of shard start -> resume incr (skipFull=true)
-	f.mu.Lock()
-	f.streams = []map[string]interface{}{newStream("t1", "ENABLED")}
-	f.mu.Unlock()
 	w2 := newFileCkpt(t)
 	assert.NoError(t, w2.UpdateStatus(CheckpointStatusValueIncrSync))
-	insertCkpt(t, w2, "t1", "shard1", "700", StatusInProcessing)
-	skipFull, streamMap, err = CheckCkpt(w2, streams)
+	insertCkpt(t, w2, "orders", "shard1", "700", StatusInProcessing)
+	skipFull, streamMap, err = CheckCkpt(w2, f.tables, db, streams)
 	assert.NoError(t, err)
 	assert.True(t, skipFull)
-	assert.Contains(t, streamMap, "t1")
+	assert.Contains(t, streamMap, "orders")
 
 	// sequence behind shard start -> need full sync (skipFull=false)
 	w3 := newFileCkpt(t)
 	assert.NoError(t, w3.UpdateStatus(CheckpointStatusValueIncrSync))
-	insertCkpt(t, w3, "t1", "shard1", "100", StatusInProcessing)
-	skipFull, _, err = CheckCkpt(w3, streams)
+	insertCkpt(t, w3, "orders", "shard1", "100", StatusInProcessing)
+	skipFull, _, err = CheckCkpt(w3, f.tables, db, streams)
 	assert.NoError(t, err)
 	assert.False(t, skipFull)
 
 	// done shard missing from stream is acceptable -> skipFull=true
 	w4 := newFileCkpt(t)
 	assert.NoError(t, w4.UpdateStatus(CheckpointStatusValueIncrSync))
-	insertCkpt(t, w4, "t1", "gone", "10", StatusDone)
-	skipFull, _, err = CheckCkpt(w4, streams)
+	insertCkpt(t, w4, "orders", "gone", "10", StatusDone)
+	skipFull, _, err = CheckCkpt(w4, f.tables, db, streams)
 	assert.NoError(t, err)
 	assert.True(t, skipFull)
 
 	// processing shard missing from stream -> need full sync (skipFull=false)
 	w5 := newFileCkpt(t)
 	assert.NoError(t, w5.UpdateStatus(CheckpointStatusValueIncrSync))
-	insertCkpt(t, w5, "t1", "gone", "10", StatusInProcessing)
-	skipFull, _, err = CheckCkpt(w5, streams)
+	insertCkpt(t, w5, "orders", "gone", "10", StatusInProcessing)
+	skipFull, _, err = CheckCkpt(w5, f.tables, db, streams)
 	assert.NoError(t, err)
 	assert.False(t, skipFull)
 
 	// no checkpoint for the streamed table -> need full sync (skipFull=false)
 	w6 := newFileCkpt(t)
 	assert.NoError(t, w6.UpdateStatus(CheckpointStatusValueIncrSync))
-	skipFull, _, err = CheckCkpt(w6, streams)
+	skipFull, _, err = CheckCkpt(w6, f.tables, db, streams)
 	assert.NoError(t, err)
 	assert.False(t, skipFull)
 
+}
+
+func TestCheckCkptLatestStream(t *testing.T) {
+	prev := conf.Options
+	defer func() { conf.Options = prev }()
+	conf.Options = conf.Configuration{TargetType: utils.TargetTypeAliyunDynamoProxy, TargetAddress: "local"}
+
+	const table = "orders"
+	tables := []string{table}
+	oldARN, activeARN := streamARN(table), streamARN(table)+"-current"
+	retired := newStream(table, "DISABLED")
+	active := newStream(table, "ENABLED")
+	active["StreamArn"] = activeARN
+	description := newDescribe(table, "ENABLED", newShard("shard1", "500", nil))
+	description["StreamArn"] = activeARN
+
+	for _, tc := range []struct {
+		name, savedARN string
+		listed         []map[string]interface{}
+	}{
+		{"disabled first", activeARN, []map[string]interface{}{retired, active}},
+		{"active first", activeARN, []map[string]interface{}{active, retired}},
+		{"active ARN changed", oldARN, []map[string]interface{}{active, retired}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDynamo{
+				latest:  map[string]string{table: activeARN},
+				streams: tc.listed,
+				describe: map[string]map[string]interface{}{
+					oldARN:    newDescribe(table, "DISABLED"),
+					activeARN: description,
+				},
+			}
+			db, streams, closeFn := newFakeDynamoClients(t, f)
+			defer closeFn()
+			w := newFileCkpt(t)
+			saved := map[string]*dynamodbstreams.Stream{
+				table: {TableName: aws.String(table), StreamArn: aws.String(tc.savedARN)},
+			}
+			assert.NoError(t, CheckScope(w, tables, saved, nil, true))
+			assert.NoError(t, w.UpdateStatus(CheckpointStatusValueIncrSync))
+			// Even after rotation, the shard ID and sequence can look valid.
+			insertCkpt(t, w, table, "shard1", "700", StatusInProcessing)
+
+			resume, current, err := CheckCkpt(w, tables, db, streams)
+			if err != nil || !resume || current[table] == nil {
+				t.Fatalf("active stream not selected: resume=%v streams=%v err=%v", resume, current, err)
+			}
+			assert.Equal(t, activeARN, aws.StringValue(current[table].StreamArn))
+			err = CheckScope(w, tables, current, nil, false)
+			if tc.savedARN == activeARN {
+				assert.NoError(t, err)
+			} else {
+				assert.Error(t, err, "changed stream must fail the saved scope check")
+			}
+			assert.NoError(t, CheckScope(w, tables, saved, nil, false))
+			status, err := w.FindStatus()
+			assert.NoError(t, err)
+			assert.Equal(t, CheckpointStatusValueIncrSync, status)
+			ckpt, err := w.Query("shard1", table)
+			if assert.NoError(t, err) && assert.NotNil(t, ckpt) {
+				assert.Equal(t, "700", ckpt.SequenceNumber)
+				assert.Equal(t, StatusInProcessing, ckpt.Status)
+			}
+			assert.Equal(t, 1, f.count("DescribeTable"))
+			assert.Equal(t, 1, f.count("DescribeStream"))
+			assert.Equal(t, 0, f.count("ListStreams"))
+			assert.Equal(t, 0, f.count("UpdateTable"))
+		})
+	}
 }
 
 func TestCheckSingleStreamErrors(t *testing.T) {
@@ -215,28 +283,72 @@ func TestPrepareFullSyncCkptErrors(t *testing.T) {
 	defer closeFn2()
 	_, err = PrepareFullSyncCkpt(newFileCkpt(t), dynamo2, streams2)
 	assert.Error(t, err)
+}
 
-	// FetchTableList error also surfaces from CheckCkpt after status=incr
-	w := newFileCkpt(t)
-	assert.NoError(t, w.UpdateStatus(CheckpointStatusValueIncrSync))
-	f3 := &fakeDynamo{failListStreams: true}
-	_, streams3, closeFn3 := newFakeDynamoClients(t, f3)
-	defer closeFn3()
-	skipFull, _, err := CheckCkpt(w, streams3)
-	assert.Error(t, err)
-	assert.False(t, skipFull)
+func TestCheckCkptTableErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		latest   map[string]string
+		disabled bool
+		wantErr  string
+	}{
+		{"read failed", nil, false, "describe table failed"},
+		{"missing ARN", map[string]string{"orders": ""}, false, "no current stream"},
+		{"disabled with retained ARN", map[string]string{"orders": streamARN("orders")}, true, "stream disabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newFileCkpt(t)
+			assert.NoError(t, w.UpdateStatus(CheckpointStatusValueIncrSync))
+			insertCkpt(t, w, "orders", "shard1", "700", StatusInProcessing)
+			f := &fakeDynamo{latest: tc.latest, streamDisabled: tc.disabled}
+			db, streams, closeFn := newFakeDynamoClients(t, f)
+			defer closeFn()
+			resume, _, err := CheckCkpt(w, []string{"orders"}, db, streams)
+			if assert.Error(t, err) {
+				assert.Contains(t, err.Error(), tc.wantErr)
+			}
+			assert.False(t, resume)
+			assert.Equal(t, 0, f.count("DescribeStream"))
+			assert.Error(t, RequireFreshStore(w))
+			saved, err := w.Query("shard1", "orders")
+			if assert.NoError(t, err) && assert.NotNil(t, saved) {
+				assert.Equal(t, "700", saved.SequenceNumber)
+				assert.Equal(t, StatusInProcessing, saved.Status)
+			}
+		})
+	}
 }
 
 func TestFetchSeqNumberEdge(t *testing.T) {
-	// GetRecords errors are swallowed by fetchSeqNumber (legacy behavior); the
-	// caller falls back to the shard's starting sequence number.
-	f := &fakeDynamo{failGetRecords: true}
-	_, streams, closeFn := newFakeDynamoClients(t, f)
-	defer closeFn()
-	seq, approx, err := fetchSeqNumber(strPtr("it-x"), streams, "t1")
-	assert.NoError(t, err)
-	assert.Equal(t, "", seq)
-	assert.Equal(t, "", approx)
+	// A failed read, a missing sequence and a closed shard cannot be treated
+	// as a successful read from an idle stream.
+	for _, tc := range []struct {
+		name    string
+		fail    bool
+		records []map[string]interface{}
+		wantErr string
+	}{
+		{"failed read", true, nil, "get records failed"},
+		{"closed shard", false, nil, "shard closed while preparing t1"},
+		{"missing sequence", false, []map[string]interface{}{{"dynamodb": map[string]interface{}{}}}, "missing starting sequence for t1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDynamo{
+				failGetRecords: tc.fail,
+				getRecords: map[string]map[string]interface{}{
+					"it-x": {"Records": tc.records},
+				},
+			}
+			_, streams, closeFn := newFakeDynamoClients(t, f)
+			defer closeFn()
+			seq, approx, err := fetchSeqNumber(strPtr("it-x"), streams, "t1")
+			if assert.Error(t, err) {
+				assert.Contains(t, err.Error(), tc.wantErr)
+			}
+			assert.Empty(t, seq)
+			assert.Empty(t, approx)
+		})
+	}
 }
 
 func TestCheckpointHelpersAndFileWriter(t *testing.T) {

@@ -21,6 +21,8 @@ import (
 type fakeDynamo struct {
 	mu              sync.Mutex
 	tables          []string
+	latest          map[string]string
+	streamDisabled  bool
 	streams         []map[string]interface{}
 	describe        map[string]map[string]interface{}
 	getRecords      map[string]map[string]interface{}
@@ -76,6 +78,17 @@ func (f *fakeDynamo) serve(w http.ResponseWriter, r *http.Request) {
 		tables := append([]string(nil), f.tables...)
 		f.mu.Unlock()
 		ok(map[string]interface{}{"TableNames": tables})
+	case "DescribeTable":
+		name, _ := req["TableName"].(string)
+		arn, exists := f.latest[name]
+		if !exists {
+			fail("ResourceNotFoundException", "describe table failed")
+			return
+		}
+		ok(map[string]interface{}{"Table": map[string]interface{}{
+			"TableName": name, "LatestStreamArn": arn,
+			"StreamSpecification": map[string]interface{}{"StreamEnabled": !f.streamDisabled},
+		}})
 	case "UpdateTable":
 		name, _ := req["TableName"].(string)
 		f.mu.Lock()

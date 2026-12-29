@@ -40,9 +40,13 @@ func NewWriter(name, address, db string) Writer {
 	var w Writer
 	switch name {
 	case CheckpointWriterTypeMongo:
-		w = NewMongoWriter(address, db)
+		if client := NewMongoWriter(address, db); client != nil {
+			w = client
+		}
 	case CheckpointWriterTypeFile:
-		w = NewFileWriter(db)
+		if files := NewFileWriter(db); files != nil {
+			w = files
+		}
 	default:
 		LOG.Crashf("unknown checkpoint writer[%v]", name)
 	}
