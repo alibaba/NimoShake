@@ -10,7 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/service/dynamodb"
 	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
-	LOG "github.com/vinllen/log4go"
+	LOG "nimo-shake/third_party/log4go"
 )
 
 // CheckCkpt validates the saved shard positions against the current stream of

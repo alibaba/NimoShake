@@ -2,11 +2,11 @@ package utils
 
 import (
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
-	"sync"
 
-	LOG "github.com/vinllen/log4go"
+	LOG "nimo-shake/third_party/log4go"
 )
 
 const (
@@ -43,7 +43,7 @@ func (cm *CollectionMetric) String() string {
 	if cm.TotalCount == 0 || cm.FinishCount >= cm.TotalCount {
 		return fmt.Sprintf("100%% (%v/%v)", cm.FinishCount, cm.TotalCount)
 	} else {
-		return fmt.Sprintf("%.2f%% (%v/%v)", float64(cm.FinishCount) / float64(cm.TotalCount) * 100,
+		return fmt.Sprintf("%.2f%% (%v/%v)", float64(cm.FinishCount)/float64(cm.TotalCount)*100,
 			cm.FinishCount, cm.TotalCount)
 	}
 }

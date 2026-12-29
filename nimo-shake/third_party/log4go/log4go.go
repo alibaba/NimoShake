@@ -51,6 +51,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -132,6 +133,27 @@ type Filter struct {
 // written.
 type Logger map[string]*Filter
 
+// filterMu guards the filter map so Close/AddFilter cannot race with taking a
+// dispatch snapshot. Formatting and dispatch run OUTSIDE the lock: holding it
+// across a blocking LogWrite or across user code (a String()/closure that calls
+// Close) would deadlock. Dispatching to a writer that Close has already closed
+// is safe because every writer's LogWrite drops records once its done channel
+// is closed. Close removes filters under the write lock and closes the writers
+// outside it (drain/fsync may block).
+var filterMu sync.RWMutex
+
+// snapshot copies the current filters under the read lock so formatting and
+// dispatch can run without holding the lock.
+func (log Logger) snapshot() []*Filter {
+	filterMu.RLock()
+	filters := make([]*Filter, 0, len(log))
+	for _, filt := range log {
+		filters = append(filters, filt)
+	}
+	filterMu.RUnlock()
+	return filters
+}
+
 // Create a new logger.
 //
 // DEPRECATED: Use make(Logger) instead.
@@ -164,28 +186,37 @@ func NewDefaultLogger(lvl Level) Logger {
 // you want to guarantee that all log messages are written.  Close removes
 // all filters (and thus all LogWriters) from the logger.
 func (log Logger) Close() {
-	// Close all open loggers
+	// Snapshot and remove all filters under the write lock, then close the
+	// writers outside the lock so a slow drain/fsync cannot block logging.
+	filterMu.Lock()
+	filters := make([]*Filter, 0, len(log))
 	for name, filt := range log {
-		filt.Close()
+		filters = append(filters, filt)
 		delete(log, name)
+	}
+	filterMu.Unlock()
+	for _, filt := range filters {
+		filt.Close()
 	}
 }
 
 // Add a new LogWriter to the Logger which will only log messages at lvl or
-// higher.  This function should not be called from multiple goroutines.
-// Returns the logger for chaining.
+// higher.  Returns the logger for chaining.
 func (log Logger) AddFilter(name string, lvl Level, writer LogWriter) Logger {
+	filterMu.Lock()
 	log[name] = &Filter{lvl, writer}
+	filterMu.Unlock()
 	return log
 }
 
 /******* Logging *******/
 // Send a formatted log message internally
 func (log Logger) intLogf(lvl Level, format string, args ...interface{}) {
+	filters := log.snapshot()
 	skip := true
 
 	// Determine if any logging will be done
-	for _, filt := range log {
+	for _, filt := range filters {
 		if lvl >= filt.Level {
 			skip = false
 			break
@@ -202,6 +233,7 @@ func (log Logger) intLogf(lvl Level, format string, args ...interface{}) {
 		src = fmt.Sprintf("%s:%d", runtime.FuncForPC(pc).Name(), lineno)
 	}
 
+	// Format outside the lock: a %s argument's String() may call Close.
 	msg := format
 	if len(args) > 0 {
 		msg = fmt.Sprintf(format, args...)
@@ -215,8 +247,11 @@ func (log Logger) intLogf(lvl Level, format string, args ...interface{}) {
 		Message: msg,
 	}
 
-	// Dispatch the logs
-	for _, filt := range log {
+	// Re-snapshot after formatting: a %s argument's String() may have called
+	// Close, leaving an empty filter set so nothing is dispatched to a closed
+	// writer (preserving the legacy contract that LogWrite is not called after
+	// Close). Dispatch runs outside the lock.
+	for _, filt := range log.snapshot() {
 		if lvl < filt.Level {
 			continue
 		}
@@ -226,10 +261,11 @@ func (log Logger) intLogf(lvl Level, format string, args ...interface{}) {
 
 // Send a closure log message internally
 func (log Logger) intLogc(lvl Level, closure func() string) {
+	filters := log.snapshot()
 	skip := true
 
 	// Determine if any logging will be done
-	for _, filt := range log {
+	for _, filt := range filters {
 		if lvl >= filt.Level {
 			skip = false
 			break
@@ -246,7 +282,7 @@ func (log Logger) intLogc(lvl Level, closure func() string) {
 		src = fmt.Sprintf("%s:%d", runtime.FuncForPC(pc).Name(), lineno)
 	}
 
-	// Make the log record
+	// Run the closure outside the lock; it may call Close.
 	rec := &LogRecord{
 		Level:   lvl,
 		Created: time.Now(),
@@ -254,8 +290,10 @@ func (log Logger) intLogc(lvl Level, closure func() string) {
 		Message: closure(),
 	}
 
-	// Dispatch the logs
-	for _, filt := range log {
+	// Re-snapshot after the closure: if it called Close the filter set is empty,
+	// so nothing is dispatched to a closed writer (legacy contract). Dispatch
+	// runs outside the lock.
+	for _, filt := range log.snapshot() {
 		if lvl < filt.Level {
 			continue
 		}
@@ -265,10 +303,11 @@ func (log Logger) intLogc(lvl Level, closure func() string) {
 
 // Send a log message with manual level, source, and message.
 func (log Logger) Log(lvl Level, source, message string) {
+	filters := log.snapshot()
 	skip := true
 
 	// Determine if any logging will be done
-	for _, filt := range log {
+	for _, filt := range filters {
 		if lvl >= filt.Level {
 			skip = false
 			break
@@ -286,8 +325,8 @@ func (log Logger) Log(lvl Level, source, message string) {
 		Message: message,
 	}
 
-	// Dispatch the logs
-	for _, filt := range log {
+	// Dispatch outside the lock; a writer closed concurrently drops the record.
+	for _, filt := range filters {
 		if lvl < filt.Level {
 			continue
 		}

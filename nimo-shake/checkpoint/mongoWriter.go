@@ -7,10 +7,10 @@ import (
 	utils "nimo-shake/common"
 	conf "nimo-shake/configure"
 
-	LOG "github.com/vinllen/log4go"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
+	LOG "nimo-shake/third_party/log4go"
 )
 
 type MongoWriter struct {

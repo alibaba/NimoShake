@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/jinzhu/copier"
-	LOG "github.com/vinllen/log4go"
 	"github.com/vinllen/mgo"
 	"github.com/vinllen/mgo/bson"
+	LOG "nimo-shake/third_party/log4go"
 )
 
 const (

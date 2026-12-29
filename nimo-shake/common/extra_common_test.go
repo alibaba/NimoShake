@@ -16,8 +16,8 @@ import (
 	"github.com/aws/aws-sdk-go/service/dynamodb"
 	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	"github.com/stretchr/testify/assert"
-	"github.com/vinllen/log4go"
 	"github.com/vinllen/mgo"
+	"nimo-shake/third_party/log4go"
 )
 
 func testEndpoint(key, def string) string {

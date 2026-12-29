@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"nimo-shake/checkpoint"
+	"nimo-shake/third_party/log4go"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
 	streams "github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	"github.com/stretchr/testify/assert"
-	"github.com/vinllen/log4go"
 )
 
 // capacityCapture turns the synchronous "at capacity" log line emitted by

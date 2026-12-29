@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -109,30 +110,66 @@ func FormatLogRecord(format string, rec *LogRecord) string {
 	return out.String()
 }
 
-// This is the standard writer that prints to standard output.
-type FormatLogWriter chan *LogRecord
-
-// This creates a new FormatLogWriter
-func NewFormatLogWriter(out io.Writer, format string) FormatLogWriter {
-	records := make(FormatLogWriter, LogBufferLength)
-	go records.run(out, format)
-	return records
+// FormatLogWriter writes formatted records to an io.Writer. It is close-safe:
+// LogWrite drops records once Close has been called, so dispatching to a closed
+// writer never sends on a closed channel.
+type FormatLogWriter struct {
+	rec      chan *LogRecord
+	done     chan struct{}
+	finished chan struct{}
 }
 
-func (w FormatLogWriter) run(out io.Writer, format string) {
-	for rec := range w {
-		fmt.Fprint(out, FormatLogRecord(format, rec))
+// This creates a new FormatLogWriter
+func NewFormatLogWriter(out io.Writer, format string) *FormatLogWriter {
+	w := &FormatLogWriter{
+		rec:      make(chan *LogRecord, LogBufferLength),
+		done:     make(chan struct{}),
+		finished: make(chan struct{}),
+	}
+	go w.run(out, format)
+	return w
+}
+
+func (w *FormatLogWriter) run(out io.Writer, format string) {
+	defer close(w.finished)
+	for {
+		select {
+		case rec := <-w.rec:
+			fmt.Fprint(out, FormatLogRecord(format, rec))
+		case <-w.done:
+			// Drain buffered records before exiting.
+			for {
+				select {
+				case rec := <-w.rec:
+					fmt.Fprint(out, FormatLogRecord(format, rec))
+				default:
+					return
+				}
+			}
+		}
 	}
 }
 
-// This is the FormatLogWriter's output method.  This will block if the output
-// buffer is full.
-func (w FormatLogWriter) LogWrite(rec *LogRecord) {
-	w <- rec
+// This is the FormatLogWriter's output method. After Close it is a no-op.
+func (w *FormatLogWriter) LogWrite(rec *LogRecord) {
+	select {
+	case <-w.done:
+		return
+	default:
+	}
+	select {
+	case w.rec <- rec:
+	case <-w.done:
+		return
+	}
 }
 
-// Close stops the logger from sending messages to standard output.  Attempts to
-// send log messages to this logger after a Close have undefined behavior.
-func (w FormatLogWriter) Close() {
-	close(w)
+// Close stops the writer, drains buffered records, and waits for the run
+// goroutine to finish (bounded by a 2s safety timeout).
+func (w *FormatLogWriter) Close() {
+	close(w.done)
+	select {
+	case <-w.finished:
+	case <-time.After(2 * time.Second):
+	}
 }

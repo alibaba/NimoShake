@@ -9,8 +9,8 @@ import (
 	"nimo-shake/writer"
 
 	"github.com/aws/aws-sdk-go/service/dynamodb"
-	LOG "github.com/vinllen/log4go"
 	"nimo-shake/protocol"
+	LOG "nimo-shake/third_party/log4go"
 	"sync/atomic"
 )
 
