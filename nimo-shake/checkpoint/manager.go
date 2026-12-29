@@ -85,10 +85,10 @@ func CheckSingleStream(stream *dynamodbstreams.Stream, dynamoStreams *dynamodbst
 	ckptInnerMap, ok := ckptMap[*stream.TableName]
 	if !ok || len(ckptInnerMap) == 0 {
 		LOG.Warn("collection[%v] isn't exist on checkpoint map", *stream.TableName)
-		return false, nil
+		// Still check for missing parents before allowing a new full copy.
 	}
 
-	shardMap := make(map[string]*dynamodbstreams.Shard)
+	var allShards []*dynamodbstreams.Shard
 
 	var lastShardIdString *string = nil
 	for {
@@ -114,10 +114,7 @@ func CheckSingleStream(stream *dynamodbstreams.Stream, dynamoStreams *dynamodbst
 			return false, nil
 		}
 
-		// convert shard list to map
-		for _, shard := range describeResult.StreamDescription.Shards {
-			shardMap[*shard.ShardId] = shard
-		}
+		allShards = append(allShards, describeResult.StreamDescription.Shards...)
 
 		if describeResult.StreamDescription.LastEvaluatedShardId == nil {
 			break
@@ -128,6 +125,17 @@ func CheckSingleStream(stream *dynamodbstreams.Stream, dynamoStreams *dynamodbst
 		}
 	}
 
+	shardMap, err := IndexShards(allShards)
+	if err != nil {
+		return false, err
+	}
+	if err := CheckParents(*stream.StreamArn, shardMap, ckptInnerMap); err != nil {
+		// Returning false, nil can start a new full copy and drop checkpoints.
+		return false, fmt.Errorf("table %s: %w", *stream.TableName, err)
+	}
+	if len(ckptInnerMap) == 0 {
+		return false, nil
+	}
 	LOG.Info("dynamo stream shard map: %v", shardMap)
 
 	// check shards exist
@@ -318,6 +326,13 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 			}
 			// traverse shard
 			LOG.Info("table[%v] doesn't have checkpoint, try to insert", *stream.TableName)
+			inventory, err := IndexShards(allShards)
+			if err != nil {
+				return nil, err
+			}
+			if err := recordBaselineParents(ckptManager, *stream.TableName, *stream.StreamArn, inventory); err != nil {
+				return nil, err
+			}
 			rootNode := utils.BuildShardTree(allShards, *stream.TableName,
 				*stream.StreamArn)
 
@@ -333,6 +348,7 @@ func PrepareFullSyncCkpt(ckptManager Writer, dynamoSession *dynamodb.DynamoDB,
 					father = *node.Shard.ParentShardId
 				}
 				ckpt := &Checkpoint{
+					StreamArn:      *stream.StreamArn,
 					ShardId:        *node.Shard.ShardId,
 					FatherId:       father,
 					SequenceNumber: "",

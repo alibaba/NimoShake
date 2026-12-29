@@ -105,15 +105,18 @@ func TestCheckpointCRUD(t *testing.T) {
 		}
 
 		err = mongoWriter.Update("test_id", cpkt, TestCheckpointTable)
-		assert.Equal(t, nil, err, "should be equal")
+		assert.EqualError(t, err, "checkpoint missing for shard test_id")
 
 		err = mongoWriter.UpdateWithSet("test_id", map[string]interface{}{
 			"Status": StatusNotProcess,
 		}, TestCheckpointTable)
-		assert.Equal(t, nil, err, "should be equal")
+		assert.EqualError(t, err, "checkpoint missing for shard test_id")
 
 		err = mongoWriter.Insert(cpkt, TestCheckpointTable)
 		assert.Equal(t, nil, err, "should be equal")
+
+		// Matching an unchanged document is a successful write.
+		assert.NoError(t, mongoWriter.Update("test_id", cpkt, TestCheckpointTable))
 
 		ckptRet, err := mongoWriter.Query("test_id", TestCheckpointTable)
 		assert.Equal(t, nil, err, "should be equal")

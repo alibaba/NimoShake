@@ -43,6 +43,8 @@ const (
 )
 
 type Checkpoint struct {
+	StreamArn string `bson:"StreamArn,omitempty" json:"StreamArn,omitempty"` // absent on older checkpoints
+
 	ShardId         string `bson:"ShardId" json:"ShardId"`                 // shard id
 	FatherId        string `bson:"FatherId" json:"FatherId"`               // father id
 	SequenceNumber  string `bson:"SequenceNumber" json:"SequenceNumber"`   // checkpoint

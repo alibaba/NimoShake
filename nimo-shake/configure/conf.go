@@ -47,6 +47,8 @@ type Configuration struct {
 	IncreaseExecutorInsertOnDupUpdate bool   `config:"increase.executor.insert_on_dup_update"`
 	IncreaseExecutorUpsert            bool   `config:"increase.executor.upsert"`
 	IncreasePersistDir                string `config:"increase.persist.dir"`
+	Spool                             bool   `config:"increase.spool"`
+	SpoolMB                           uint   `config:"increase.spool_mb"`
 	CheckpointType                    string `config:"checkpoint.type"`
 	CheckpointAddress                 string `config:"checkpoint.address"`
 	CheckpointDb                      string `config:"checkpoint.db"`

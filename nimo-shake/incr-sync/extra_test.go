@@ -76,7 +76,7 @@ func (f *isFakeStreams) serve(w http.ResponseWriter, r *http.Request) {
 		sid, _ := req["ShardId"].(string)
 		typ, _ := req["ShardIteratorType"].(string)
 		f.mu.Lock()
-		f.shardIters = append(f.shardIters, sid+"|"+typ)
+		f.shardIters = append(f.shardIters, sid+"|"+typ+"|"+fmt.Sprint(req["SequenceNumber"]))
 		f.mu.Unlock()
 		ok(map[string]interface{}{"ShardIterator": "it-" + sid + "-" + typ})
 	case "GetRecords":
@@ -120,27 +120,19 @@ func incrTestMongoURL() string {
 	return "mongodb://127.0.0.1:27119"
 }
 
-var testFakeURL string
-
 func setupIncrEnv(t *testing.T) (*isFakeStreams, string, func()) {
 	t.Helper()
-	conn, err := utils.NewMongoCommunityConn(incrTestMongoURL(), utils.ConnectModePrimary, true)
-	if err != nil {
-		t.Skipf("local mongo not reachable: %v", err)
-	}
-	conn.Close()
-
 	f := &isFakeStreams{
 		shards:  map[string][]map[string]interface{}{},
 		records: map[string]map[string]interface{}{},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
-	testFakeURL = srv.URL
 	db := fmt.Sprintf("test_incr_%d", time.Now().UnixNano())
 
 	old := conf.Options
 	conf.Options.Id = db
 	conf.Options.LogLevel = "info"
+	conf.Options.Spool = false
 	conf.Options.SyncMode = utils.SyncModeAll
 	conf.Options.IncrSyncParallel = false
 	conf.Options.TargetType = utils.TargetTypeMongo
@@ -155,11 +147,6 @@ func setupIncrEnv(t *testing.T) (*isFakeStreams, string, func()) {
 
 	cleanup := func() {
 		srv.Close()
-		c, err := utils.NewMongoCommunityConn(incrTestMongoURL(), utils.ConnectModePrimary, true)
-		if err == nil {
-			_ = c.Client.Database(db).Drop(context.Background())
-			c.Close()
-		}
 		conf.Options = old
 	}
 	return f, srv.URL, cleanup
@@ -177,13 +164,12 @@ func newTestShard(table string) *utils.ShardNode {
 
 func newDispatcherForTest(ckpt checkpoint.Writer, table string) *Dispatcher {
 	// Build a streams client against the fake server configured by setupIncrEnv.
-	utils.InitSession("ak", "sk", "", "us-east-1", testFakeURL, 1, 5000)
 	streams, err := utils.CreateDynamoStreamSession("info")
 	if err != nil {
 		panic(err)
 	}
 	shard := newTestShard(table)
-	metric := utils.NewMetric(utils.TypeIncr, utils.METRIC_CKPT_TIMES|utils.METRIC_SUCCESS|utils.METRIC_TPS)
+	metric := new(utils.ReplicationMetric)
 	conv := protocol.NewConverter(conf.Options.ConvertType)
 	return &Dispatcher{
 		id:                  0,
@@ -220,6 +206,15 @@ func newTestQos() *qps.Qos {
 	return q
 }
 
+// A closed shard with no records still runs the executor. Wait for it to
+// finish before the next subtest replaces the checkpoint.
+type emptyStreamTarget struct {
+	writer.Writer
+	done chan struct{}
+}
+
+func (w emptyStreamTarget) Close() { close(w.done) }
+
 func TestDispatcherRunIteratorSelection(t *testing.T) {
 	f, _, cleanup := setupIncrEnv(t)
 	w := checkpoint.NewFileWriter(t.TempDir())
@@ -240,48 +235,40 @@ func TestDispatcherRunIteratorSelection(t *testing.T) {
 	}
 
 	cases := []struct {
-		name     string
-		itType   string
-		status   string
-		saved    string
-		wantIter string
+		name, itType, saved, want string
 	}{
-		{"trim horizon", checkpoint.IteratorTypeTrimHorizon, checkpoint.StatusInProcessing, "", "it-" + fsShardID + "-TRIM_HORIZON"},
-		{"latest init -> at sequence", checkpoint.IteratorTypeLatest, checkpoint.StatusInProcessing, checkpoint.InitShardIt, "it-" + fsShardID + "-AT_SEQUENCE_NUMBER"},
-		{"latest saved iterator", checkpoint.IteratorTypeLatest, checkpoint.StatusInProcessing, "saved-it", "saved-it"},
-		{"default after sequence", checkpoint.IteratorTypeAtSequence, checkpoint.StatusInProcessing, "", "it-" + fsShardID + "-AFTER_SEQUENCE_NUMBER"},
+		{"initial shard boundary", checkpoint.IteratorTypeTrimHorizon, "", "AT_SEQUENCE_NUMBER"},
+		{"latest initial record", checkpoint.IteratorTypeLatest, checkpoint.InitShardIt, "AT_SEQUENCE_NUMBER"},
+		{"ignore uncommitted iterator", checkpoint.IteratorTypeLatest, "saved-it", "AT_SEQUENCE_NUMBER"},
+		{"resume after committed sequence", checkpoint.IteratorTypeAtSequence, "", "AFTER_SEQUENCE_NUMBER"},
+		{"explicit after sequence", checkpoint.IteratorTypeAfterSequence, "", "AFTER_SEQUENCE_NUMBER"},
 	}
 
+	// A stale in-memory iterator must not bypass a persisted position.
+	checkpoint.GlobalShardIteratorMap.Set(fsShardID, "preset-it")
+	defer checkpoint.GlobalShardIteratorMap.Delete(fsShardID)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			makeCkpt(tc.itType, tc.status, tc.saved)
+			makeCkpt(tc.itType, checkpoint.StatusInProcessing, tc.saved)
 			f.mu.Lock()
 			f.getRecordsArgs = nil
 			f.shardIters = nil
 			f.mu.Unlock()
 			d := newDispatcherForTest(w, fsTable)
-			defer d.metric.Close()
+			done := make(chan struct{})
+			d.targetWriter = emptyStreamTarget{done: done}
 			d.Run()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("dispatcher did not finish")
+			}
 			f.mu.Lock()
-			args := append([]string(nil), f.getRecordsArgs...)
-			f.mu.Unlock()
-			assert.Contains(t, args, tc.wantIter)
+			defer f.mu.Unlock()
+			assert.Equal(t, []string{fsShardID + "|" + tc.want + "|" + fsSeq}, f.shardIters)
+			assert.Equal(t, []string{"it-" + fsShardID + "-" + tc.want}, f.getRecordsArgs)
 		})
 	}
-
-	// GlobalShardIteratorMap preset bypasses checkpoint query and GetShardIterator.
-	makeCkpt(checkpoint.IteratorTypeTrimHorizon, checkpoint.StatusInProcessing, "")
-	checkpoint.GlobalShardIteratorMap.Set(fsShardID, "preset-it")
-	f.mu.Lock()
-	f.getRecordsArgs = nil
-	f.mu.Unlock()
-	d := newDispatcherForTest(w, fsTable)
-	defer d.metric.Close()
-	d.Run()
-	f.mu.Lock()
-	args := append([]string(nil), f.getRecordsArgs...)
-	f.mu.Unlock()
-	assert.Contains(t, args, "preset-it")
 }
 
 func TestDispatcherRunProcessesRecord(t *testing.T) {
@@ -290,7 +277,7 @@ func TestDispatcherRunProcessesRecord(t *testing.T) {
 	defer cleanup()
 	arn := streamARN()
 	f.shards[arn] = []map[string]interface{}{shardJSON(fsShardID, fsStart)}
-	f.records["it-"+fsShardID+"-TRIM_HORIZON"] = map[string]interface{}{
+	f.records["it-"+fsShardID+"-AT_SEQUENCE_NUMBER"] = map[string]interface{}{
 		"Records": []map[string]interface{}{
 			{
 				"eventID":   "1",
@@ -317,11 +304,16 @@ func TestDispatcherRunProcessesRecord(t *testing.T) {
 		IteratorType:   checkpoint.IteratorTypeTrimHorizon,
 	}, fsTable))
 
+	conn, err := utils.NewMongoCommunityConn(incrTestMongoURL(), utils.ConnectModePrimary, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	defer conn.Client.Database(conf.Options.Id).Drop(context.Background())
+
 	d := newDispatcherForTest(w, fsTable)
-	defer d.metric.Close()
 	d.targetWriter = newTestWriter(t, fsTable)
-	go d.batcher()
-	go d.executor()
+	// Run owns both the batcher and executor.
 	d.Run()
 
 	// wait for executor to finish writing and mark checkpoint done
@@ -330,6 +322,8 @@ func TestDispatcherRunProcessesRecord(t *testing.T) {
 	for time.Now().Before(deadline) {
 		ck, err := w.Query(fsShardID, fsTable)
 		if err == nil && ck.Status == checkpoint.StatusDone {
+			assert.Equal(t, fsNextSeq, ck.SequenceNumber)
+			assert.Equal(t, checkpoint.IteratorTypeAtSequence, ck.IteratorType)
 			status = ck.Status
 			break
 		}
@@ -337,9 +331,6 @@ func TestDispatcherRunProcessesRecord(t *testing.T) {
 	}
 	assert.Equal(t, checkpoint.StatusDone, status)
 
-	conn, err := utils.NewMongoCommunityConn(incrTestMongoURL(), utils.ConnectModePrimary, true)
-	assert.NoError(t, err)
-	defer conn.Close()
 	var out bson2.M
 	err = conn.Client.Database(conf.Options.Id).Collection(fsTable).FindOne(context.Background(), bson2.M{"id": "1"}).Decode(&out)
 	assert.NoError(t, err)
@@ -364,7 +355,7 @@ func TestRestAPIMetric(t *testing.T) {
 		ApproximateTime: "approx",
 	}, "tbl"))
 	oldWriter, oldMetric := ckptWriterG, replMetric
-	metric := utils.NewMetric(utils.TypeIncr, utils.METRIC_CKPT_TIMES|utils.METRIC_SUCCESS|utils.METRIC_TPS)
+	metric := new(utils.ReplicationMetric)
 	ckptWriterG = w
 	replMetric = metric
 	replMetric.AddGet(2)
@@ -464,7 +455,7 @@ func TestFetcherRunOnce(t *testing.T) {
 
 	// no existing checkpoint -> inserts prepare checkpoint and dispatches the shard
 	shardChan := make(chan *utils.ShardNode, 10)
-	fetcherMetric := utils.NewMetric(utils.TypeIncr, utils.METRIC_SUCCESS)
+	fetcherMetric := new(utils.ReplicationMetric)
 	defer fetcherMetric.Close()
 	fetcher := NewFetcher(fsTable, stream, shardChan, w, fetcherMetric)
 	assert.NotNil(t, fetcher)
@@ -524,7 +515,7 @@ func TestFetcherRunOnce(t *testing.T) {
 			SequenceNumber: "50",
 		}, fsTable))
 		ch := make(chan *utils.ShardNode, 10)
-		m2 := utils.NewMetric(utils.TypeIncr, utils.METRIC_SUCCESS)
+		m2 := new(utils.ReplicationMetric)
 		f2 := NewFetcher(fsTable, stream, ch, w2, m2)
 		q2 := newTestQos()
 		f2.runOnce(map[string]uint64{}, map[string]int{}, q2)
@@ -542,5 +533,55 @@ func TestFetcherRunOnce(t *testing.T) {
 		case <-time.After(200 * time.Millisecond):
 			assert.Equal(t, checkpoint.StatusDone, st)
 		}
+	}
+}
+
+// With journaling the fetcher can capture a child's records while its
+// parent is still running. Without a journal only the parent is dispatched.
+func TestFetcherParentCapture(t *testing.T) {
+	f, _, cleanup := setupIncrEnv(t)
+	defer cleanup()
+	arn := streamARN()
+	childID := "shardId-000000000000000000000002"
+	child := shardJSON(childID, fsNextSeq)
+	child["ParentShardId"] = fsShardID
+	f.shards[arn] = []map[string]interface{}{child, shardJSON(fsShardID, fsStart)}
+	stream := &dynamodbstreams.Stream{StreamArn: aws.String(arn), TableName: aws.String(fsTable)}
+	for _, spool := range []bool{false, true} {
+		t.Run(fmt.Sprintf("spool=%t", spool), func(t *testing.T) {
+			conf.Options.Spool = spool
+			w := checkpoint.NewFileWriter(t.TempDir())
+			if err := w.Insert(&checkpoint.Checkpoint{ShardId: fsShardID, Status: checkpoint.StatusInProcessing, SequenceNumber: fsSeq, IteratorType: checkpoint.IteratorTypeAtSequence}, fsTable); err != nil {
+				t.Fatal(err)
+			}
+			ch := make(chan *utils.ShardNode, 4)
+			fetcher := NewFetcher(fsTable, stream, ch, w, new(utils.ReplicationMetric))
+			q := newTestQos()
+			defer q.Close()
+			fetcher.runOnce(map[string]uint64{}, map[string]int{}, q)
+			close(ch)
+			var got []string
+			for node := range ch {
+				got = append(got, *node.Shard.ShardId)
+			}
+			expected := []string{fsShardID}
+			if spool {
+				expected = append(expected, childID)
+			}
+			assert.Equal(t, expected, got)
+			rows, err := w.ExtractSingleCheckpoint(fsTable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assert.Equal(t, fsSeq, rows[fsShardID].SequenceNumber)
+			if spool {
+				if assert.Contains(t, rows, childID) {
+					assert.Equal(t, fsShardID, rows[childID].FatherId)
+					assert.Equal(t, fsNextSeq, rows[childID].SequenceNumber)
+				}
+			} else {
+				assert.NotContains(t, rows, childID)
+			}
+		})
 	}
 }

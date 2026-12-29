@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	utils "nimo-shake/common"
+	conf "nimo-shake/configure"
 
 	LOG "github.com/vinllen/log4go"
 	"go.mongodb.org/mongo-driver/bson"
@@ -20,7 +21,7 @@ type MongoWriter struct {
 }
 
 func NewMongoWriter(address, db string) *MongoWriter {
-	targetConn, err := utils.NewMongoCommunityConn(address, utils.ConnectModePrimary, true)
+	targetConn, err := utils.NewMigrationConn(address, conf.Options.Spool)
 	if err != nil {
 		LOG.Error("MongoDB checkpoint connection failed: %v", err)
 		return nil
@@ -31,6 +32,10 @@ func NewMongoWriter(address, db string) *MongoWriter {
 		nconn:   targetConn,
 		db:      db,
 	}
+}
+
+func (mw *MongoWriter) Close() {
+	mw.nconn.Close()
 }
 
 func (mw *MongoWriter) FindStatus() (string, error) {
@@ -56,7 +61,10 @@ func (mw *MongoWriter) UpdateStatus(status string) error {
 	opts := options.Update().SetUpsert(true)
 	filter := bson.M{"Key": CheckpointStatusKey}
 	updateStr := bson.M{"$set": update}
-	_, err := mw.nconn.Client.Database(mw.db).Collection(CheckpointStatusTable).UpdateOne(context.TODO(), filter, updateStr, opts)
+	result, err := mw.nconn.Client.Database(mw.db).Collection(CheckpointStatusTable).UpdateOne(context.TODO(), filter, updateStr, opts)
+	if err == nil && (result == nil || result.MatchedCount+result.UpsertedCount != 1) {
+		return fmt.Errorf("unconfirmed checkpoint status update")
+	}
 	return err
 }
 
@@ -101,7 +109,13 @@ func (mw *MongoWriter) ExtractSingleCheckpoint(table string) (map[string]*Checkp
 		data = append(data, &elem)
 	}
 
+	if err := cursor.Err(); err != nil {
+		return nil, err
+	}
 	for _, ele := range data {
+		if ele.ShardId == "" || innerMap[ele.ShardId] != nil {
+			return nil, fmt.Errorf("invalid or duplicate checkpoint shard")
+		}
 		innerMap[ele.ShardId] = ele
 	}
 
@@ -115,18 +129,19 @@ func (mw *MongoWriter) Insert(ckpt *Checkpoint, table string) error {
 }
 
 func (mw *MongoWriter) Update(shardId string, ckpt *Checkpoint, table string) error {
-
-	filter := bson.M{"ShardId": shardId}
-	updateStr := bson.M{"$set": ckpt}
-	_, err := mw.nconn.Client.Database(mw.db).Collection(table).UpdateOne(context.TODO(), filter, updateStr)
-	return err
+	return mw.updateShard(shardId, ckpt, table)
 }
 
 func (mw *MongoWriter) UpdateWithSet(shardId string, input map[string]interface{}, table string) error {
+	return mw.updateShard(shardId, input, table)
+}
 
+func (mw *MongoWriter) updateShard(shardId string, fields interface{}, table string) error {
 	filter := bson.M{"ShardId": shardId}
-	updateStr := bson.M{"$set": input}
-	_, err := mw.nconn.Client.Database(mw.db).Collection(table).UpdateOne(context.TODO(), filter, updateStr)
+	result, err := mw.nconn.Client.Database(mw.db).Collection(table).UpdateOne(context.TODO(), filter, bson.M{"$set": fields})
+	if err == nil && (result == nil || result.MatchedCount != 1) {
+		return fmt.Errorf("checkpoint missing for shard %s", shardId)
+	}
 	return err
 }
 

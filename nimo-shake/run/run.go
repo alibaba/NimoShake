@@ -40,6 +40,15 @@ func Start() {
 	utils.FullSyncInitHttpApi(conf.Options.FullSyncHTTPListenPort)
 	utils.IncrSyncInitHttpApi(conf.Options.IncrSyncHTTPListenPort)
 
+	lock, err := incr_sync.LockSpool()
+	if err != nil {
+		LOG.Crashf("stream journal unavailable: %v", err)
+		return
+	}
+	if lock != nil {
+		defer lock.Close()
+	}
+
 	// init filter
 	filter.Init(conf.Options.FilterCollectionWhite, conf.Options.FilterCollectionBlack)
 
@@ -114,6 +123,17 @@ func Start() {
 			LOG.Crashf("cannot start a new full copy: %v", err)
 		}
 		LOG.Info("------------------------end check checkpoint------------------------")
+		if conf.Options.Spool && !skipFull {
+			status, err := ckptWriter.FindStatus()
+			if err != nil || status != checkpoint.CheckpointStatusValueEmpty {
+				LOG.Crashf("stream journal requires a fresh checkpoint store or a resumable incremental checkpoint")
+				return
+			}
+		}
+		if err := incr_sync.CheckSpool(skipFull, streamMap); err != nil {
+			LOG.Crashf("stream journal recovery failed: %v", err)
+			return
+		}
 	}
 
 	// full sync

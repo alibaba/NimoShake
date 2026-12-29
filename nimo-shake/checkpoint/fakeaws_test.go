@@ -107,6 +107,9 @@ func (f *fakeDynamo) serve(w http.ResponseWriter, r *http.Request) {
 	case "DescribeStream":
 		arn, _ := req["StreamArn"].(string)
 		f.mu.Lock()
+		if after, _ := req["ExclusiveStartShardId"].(string); after != "" {
+			arn += "/" + after
+		}
 		desc, exists := f.describe[arn]
 		f.mu.Unlock()
 		if !exists {

@@ -29,7 +29,7 @@ type MongoCommunityWriter struct {
 }
 
 func NewMongoCommunityWriter(name, address string, ns utils.NS) *MongoCommunityWriter {
-	targetConn, err := utils.NewMongoCommunityConn(address, utils.ConnectModePrimary, true)
+	targetConn, err := utils.NewMigrationConn(address, conf.Options.Spool)
 	if err != nil {
 		LOG.Error("create mongodb community connection error[%v]", err)
 		return nil
