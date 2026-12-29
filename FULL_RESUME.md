@@ -36,8 +36,8 @@ and `full.resume.dir` unset for the ordinary pipeline.
 
 - The first run requires an empty database, explicit table names, an empty
   state directory and access to describe each active source table, create
-  collections and indexes, list collection UUIDs, and write with majority
-  acknowledgement. Use a local filesystem supporting exclusive locks,
+  collections and indexes, list collection UUIDs, and write with
+  `{w: "majority", j: true}`. Use a local filesystem supporting exclusive locks,
   atomic rename and fsync. Protect the directory (0700) and its contents.
   Segment files include source keys. A directory lock only coordinates
   processes using the same directory.
@@ -45,9 +45,11 @@ and `full.resume.dir` unset for the ordinary pipeline.
   segments with at most `full.document.concurrency` active workers.
   Reads use strong consistency and may cost more than eventual reads.
   Each worker writes ordered replacement upserts by the full mapped primary
-  key. A page's continuation key becomes durable only after all its batches
-  succeed. A failed page may be replayed in full. Empty filtered pages also
-  advance when a continuation key exists. Progress is logged per segment.
+  key. The worker saves the continuation key only after MongoDB acknowledges
+  every batch with majority journaling. A write concern error leaves the cursor
+  unchanged even if some writes took effect. Restarting replays the entire page.
+  Empty filtered pages also advance when a continuation key exists.
+  Progress is logged per segment.
   This path does not launch the ordinary HTTP progress server.
 - Restart the same binary with the original configuration and state directory.
   The job checks the conversion format, source table identities, target

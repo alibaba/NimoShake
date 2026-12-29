@@ -18,6 +18,8 @@ import (
 	"github.com/aws/aws-sdk-go/service/dynamodb"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
+	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/mongo/writeconcern"
 )
 
 func resumeOptions(t *testing.T) conf.Configuration {
@@ -184,6 +186,62 @@ func TestResumableReplay(t *testing.T) {
 				if n, ok := amount.Int64OK(); !ok || n != 9007199254740993 {
 					mt.Errorf("write %d: expected exact BSON int64, got %v (%s)", i, amount, amount.Type)
 				}
+			}
+		}
+	})
+}
+
+func TestResumableWriteConcern(t *testing.T) {
+	old := conf.Options
+	defer func() { conf.Options = old }()
+	conf.Options = resumeOptions(t)
+	// Even a weaker client default must not let a page advance without journaling.
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock).
+		ClientOptions(options.Client().SetWriteConcern(writeconcern.W1())))
+	mt.Run("second batch returns a write concern error", func(mt *mtest.T) {
+		coll := resumeDatabase(mt.Client, mt.DB.Name()).Collection("orders")
+		key := func(id string) scanItem { return scanItem{"pk": {S: aws.String(id)}} }
+		keys := []*dynamodb.KeySchemaElement{{AttributeName: aws.String("pk")}}
+		write := func(items []scanItem) error { return writePage(context.Background(), coll, keys, items) }
+		p := pageState{Scope: "scope", Table: "orders", Key: key("a"), Rows: 1}
+		path := p.path(mt.TempDir())
+		if _, err := recovery.Save(path, p); err != nil {
+			mt.Fatal(err)
+		}
+		before, err := readPage(path, p)
+		if err != nil {
+			mt.Fatal(err)
+		}
+		out := &dynamodb.ScanOutput{Items: []scanItem{key("b"), key("c")}, Count: aws.Int64(2),
+			ScannedCount: aws.Int64(2), LastEvaluatedKey: key("c")}
+		// Both updates matched. Only the write concern error prevents this commit.
+		matched := mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1})
+		timeout := mtest.CreateWriteConcernErrorResponse(mtest.WriteConcernError{Code: 64, Message: "timeout"})
+		timeout = append(timeout, bson.E{Key: "n", Value: 1})
+		mt.AddMockResponses(matched, timeout, matched, matched)
+		if err := p.commit(path, out, false, write); err == nil {
+			mt.Fatal("write concern error accepted")
+		}
+		restored, err := readPage(path, before)
+		if err != nil || !reflect.DeepEqual(p, before) || !reflect.DeepEqual(restored, before) {
+			mt.Fatal("write concern error changed the in-memory or persisted cursor", err)
+		}
+		if err := restored.commit(path, out, false, write); err != nil {
+			mt.Fatal(err)
+		}
+		saved, err := readPage(path, before)
+		if err != nil || saved.Rows != 3 || saved.Done || !reflect.DeepEqual(saved.Key, out.LastEvaluatedKey) {
+			mt.Fatal("successful replay did not advance the cursor exactly once", err)
+		}
+		events := mt.GetAllStartedEvents()
+		if len(events) != 4 {
+			mt.Fatalf("expected two batches and two replays, got %d commands", len(events))
+		}
+		for i, event := range events {
+			w, _ := event.Command.Lookup("writeConcern", "w").StringValueOK()
+			j, _ := event.Command.Lookup("writeConcern", "j").BooleanOK()
+			if event.CommandName != "update" || w != "majority" || !j {
+				mt.Errorf("command %d: %s writeConcern = %v", i, event.CommandName, event.Command.Lookup("writeConcern"))
 			}
 		}
 	})

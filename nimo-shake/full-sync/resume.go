@@ -129,6 +129,13 @@ func initCollections(db *mongo.Database, tables []*dynamodb.TableDescription) er
 	return nil
 }
 
+func resumeDatabase(client *mongo.Client, name string) *mongo.Database {
+	// The local cursor must not outlive a page when writeConcernMajorityJournalDefault is false.
+	journal := true
+	wc := &writeconcern.WriteConcern{W: "majority", Journal: &journal}
+	return client.Database(name, options.Database().SetWriteConcern(wc))
+}
+
 // Resume runs a full copy of a frozen source. It never resets either the
 // destination or the stream checkpoint store, even when recovery fails.
 func Resume() error {
@@ -172,7 +179,7 @@ func Resume() error {
 		return fmt.Errorf("destination connection failed (%T)", err)
 	}
 	defer conn.Close()
-	db := conn.Client.Database(o.Id, options.Database().SetWriteConcern(writeconcern.New(writeconcern.WMajority())))
+	db := resumeDatabase(conn.Client, o.Id)
 	if fresh {
 		if err := initCollections(db, tables); err != nil {
 			return err
