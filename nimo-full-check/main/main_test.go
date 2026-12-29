@@ -106,3 +106,15 @@ func TestSanitizeOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestRejectNegativeSampleBeforeCreatingOutput(t *testing.T) {
+	original := conf.Opts
+	defer func() { conf.Opts = original }()
+	setValid(t)
+	conf.Opts.Sample = -1
+	if err := sanitizeOptions(); assert.Error(t, err) {
+		assert.Contains(t, err.Error(), "sample")
+	}
+	_, err := os.Stat(conf.Opts.DiffOutputFile)
+	assert.True(t, os.IsNotExist(err), "invalid sample size must not create the diff directory")
+}
