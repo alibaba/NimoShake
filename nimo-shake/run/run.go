@@ -49,6 +49,15 @@ func Start() {
 		LOG.Crashf("init global session failed[%v]", err)
 	}
 
+	// A resumable full-only job owns private page checkpoints. Do not
+	// initialize or update the incremental checkpoint store in this mode.
+	if conf.Options.FullResume || conf.Options.FullResumeDir != "" {
+		if err := full_sync.Resume(); err != nil {
+			LOG.Crashf("resumable copy failed: %v", err)
+		}
+		return
+	}
+
 	// check writer connection
 	w := writer.NewWriter(conf.Options.TargetType, conf.Options.TargetAddress,
 		utils.NS{Database: "nimo-shake", Collection: "shake_writer_test"}, conf.Options.LogLevel)

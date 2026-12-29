@@ -30,6 +30,8 @@ type Configuration struct {
 	TargetDBExist                     string `config:"target.db.exist"`
 	SyncSchemaOnly                    bool   `config:"sync_schema_only"`
 	FullConcurrency                   uint   `config:"full.concurrency"`
+	FullResume                        bool   `config:"full.resume"`
+	FullResumeDir                     string `config:"full.resume.dir"`
 	FullReadConcurrency               uint   `config:"full.read.concurrency"`
 	FullDocumentConcurrency           uint   `config:"full.document.concurrency"`
 	FullDocumentWriteBatch            uint   `config:"full.document.write.batch"`
