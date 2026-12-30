@@ -7,9 +7,7 @@ import (
 )
 
 func TestResetEverySecond(t *testing.T) {
-	// Exercise the reset logic directly without starting the startup goroutine,
-	// whose plain-bool isClosed read races with Close (a pre-existing product
-	// issue, tracked separately).
+	// Exercise the reset logic directly without starting the startup goroutine.
 	m := &ReplicationMetric{}
 	d := &MetricDelta{Value: 7}
 	m.resetEverySecond([]*MetricDelta{d})

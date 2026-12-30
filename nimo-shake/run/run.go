@@ -21,10 +21,12 @@ func incrStart(streamMap map[string]*dynamodbstreams.Stream, ckptWriter checkpoi
 	incr_sync.RestAPI()
 
 	// start http server.
+	api := utils.IncrSyncHttpApi
+	port := conf.Options.IncrSyncHTTPListenPort
 	nimo.GoRoutine(func() {
 		// before starting, we must register all interface
-		if err := utils.IncrSyncHttpApi.Listen(); err != nil {
-			LOG.Critical("start incr sync server with port[%v] failed: %v", conf.Options.IncrSyncHTTPListenPort,
+		if err := api.Listen(); err != nil {
+			LOG.Critical("start incr sync server with port[%v] failed: %v", port,
 				err)
 		}
 	})
@@ -143,10 +145,12 @@ func Start() {
 		full_sync.RestAPI()
 
 		// start http server.
+		api := utils.FullSyncHttpApi
+		port := conf.Options.FullSyncHTTPListenPort
 		nimo.GoRoutine(func() {
 			// before starting, we must register all interface
-			if err := utils.FullSyncHttpApi.Listen(); err != nil {
-				LOG.Critical("start full sync server with port[%v] failed: %v", conf.Options.FullSyncHTTPListenPort,
+			if err := api.Listen(); err != nil {
+				LOG.Critical("start full sync server with port[%v] failed: %v", port,
 					err)
 			}
 		})
