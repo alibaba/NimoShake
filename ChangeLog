@@ -40,7 +40,7 @@
 	* IMPROVE: add full.document.write.batch.
 	* IMPROVE: enable MongoDB unordered bulk write.
 	* IMPROVE: create range index instead of hash index when target mongodb
-	type is replcaSet.
+	type is replicaSet.
 	* BUGFIX: create union index for gsi and lsi.
 
 2021-02-25

@@ -107,7 +107,7 @@ func ParsePrimaryAndSortKey(primaryIndexes []*dynamodb.KeySchemaElement, parseMa
 			}
 			sortKey = *(index.AttributeName)
 		} else {
-			return "", "", fmt.Errorf("unknonw key type[%v]", *(index.KeyType))
+			return "", "", fmt.Errorf("unknown key type[%v]", *(index.KeyType))
 		}
 	}
 	return primaryKey, sortKey, nil
