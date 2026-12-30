@@ -12,7 +12,7 @@ import (
 	bson2 "go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 )
 
 const (
@@ -199,7 +199,7 @@ func (mcw *MongoCommunityWriter) Delete(index []interface{}) error {
 
 	_, err := mcw.conn.Client.Database(mcw.ns.Database).Collection(mcw.ns.Collection).BulkWrite(nil, models)
 	if err != nil {
-		LOG.Warn(err)
+		LOG.Warnf("%v", err)
 		// always ignore ns not found error
 		if utils.MongodbIgnoreError(err, "d", true) {
 			LOG.Warn("%s ignore error[%v] when delete", mcw, err)

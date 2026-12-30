@@ -8,7 +8,7 @@ import (
 	"github.com/vinllen/mgo"
 	"github.com/vinllen/mgo/bson"
 	"nimo-shake/configure"
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 	"strings"
 )
 
@@ -132,7 +132,7 @@ func (mw *MongoWriter) WriteBulk(input []interface{}) error {
 				indexList[i] = index
 			}
 
-			LOG.Debug(indexList)
+			LOG.Debugf("%v", indexList)
 
 			return mw.updateOnInsert(input, indexList)
 		}
@@ -192,7 +192,7 @@ func (mw *MongoWriter) Delete(index []interface{}) error {
 	bulk.Remove(index...)
 
 	if _, err := bulk.Run(); err != nil {
-		LOG.Warn(err)
+		LOG.Warnf("%v", err)
 		// always ignore ns not found error
 		if utils.MongodbIgnoreError(err, "d", true) {
 			LOG.Warn("%s ignore error[%v] when delete", mw, err)
@@ -220,7 +220,7 @@ func (mw *MongoWriter) Update(input []interface{}, index []interface{}) error {
 	}
 
 	if _, err := bulk.Run(); err != nil {
-		LOG.Warn(err)
+		LOG.Warnf("%v", err)
 		// parse error
 		idx, _, _ := utils.FindFirstErrorIndexAndMessage(err.Error())
 		if idx == -1 {

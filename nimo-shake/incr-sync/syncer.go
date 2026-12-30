@@ -17,7 +17,7 @@ import (
 
 	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	nimo "github.com/gugemichael/nimo4go"
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 )
 
 const (

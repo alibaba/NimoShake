@@ -1,11 +1,11 @@
 package utils
 
 import (
-	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
-	LOG "nimo-shake/third_party/log4go"
+	"nimo-shake/pkg/log"
 )
 
 const (
@@ -39,43 +39,31 @@ var (
 )
 
 func InitialLogger(logFile string, level string, logBuffer bool) bool {
-	logLevel := parseLogLevel(level)
-	if len(logFile) != 0 {
-		// create logs folder for log4go. because of its mistake that doesn't create !
-		if err := os.MkdirAll("logs", os.ModeDir|os.ModePerm); err != nil {
+	verbose := 2 // console only
+	if logFile != "" {
+		verbose = 0 // file only
+		if err := os.MkdirAll("logs", 0755); err != nil {
 			return false
 		}
-		if logBuffer {
-			LOG.LogBufferLength = 32
-		} else {
-			LOG.LogBufferLength = 0
+	}
+	// logBuffer=true keeps the buffered (high-throughput) syncer; logFlush is
+	// its inverse (true = unbuffered, every record written immediately).
+	if err := log.New(level, "logs", logFile, !logBuffer, 500, 7, verbose); err != nil {
+		return false
+	}
+	// lumberjack opens the target lazily on first write, so log.New succeeding
+	// does not prove the file is usable. Validate the actual target is writable
+	// now so startup fails fast on an unusable log file (e.g. a parent path that
+	// is a regular file). Create owner-only (0600): logs may contain synced
+	// record content and must not be world-readable.
+	if logFile != "" {
+		f, err := os.OpenFile(filepath.Join("logs", logFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			return false
 		}
-		fileLogger := LOG.NewFileLogWriter(fmt.Sprintf("logs/%s", logFile), true)
-		//fileLogger.SetRotateDaily(true)
-		fileLogger.SetRotateSize(500 * 1024 * 1024)
-		// fileLogger.SetFormat("[%D %T] [%L] [%s] %M")
-		fileLogger.SetFormat("[%D %T] [%L] %M")
-		fileLogger.SetRotateMaxBackup(100)
-		LOG.AddFilter("file", logLevel, fileLogger)
-	} else {
-		LOG.AddFilter("console", logLevel, LOG.NewConsoleLogWriter())
+		_ = f.Close()
 	}
 	return true
-}
-
-func parseLogLevel(level string) LOG.Level {
-	switch strings.ToLower(level) {
-	case "debug":
-		return LOG.DEBUG
-	case "info":
-		return LOG.INFO
-	case "warning":
-		return LOG.WARNING
-	case "error":
-		return LOG.ERROR
-	default:
-		return LOG.DEBUG
-	}
 }
 
 /**

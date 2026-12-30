@@ -17,7 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	"github.com/stretchr/testify/assert"
 	"github.com/vinllen/mgo"
-	"nimo-shake/third_party/log4go"
+	"nimo-shake/pkg/log"
 )
 
 func testEndpoint(key, def string) string {
@@ -69,21 +69,49 @@ func TestBlockMongoUrlPassword(t *testing.T) {
 	assert.Equal(t, "u:pass", BlockMongoUrlPassword("u:pass", "***"))
 }
 
-func TestInitialLoggerAndParseLevel(t *testing.T) {
-	assert.Equal(t, log4go.DEBUG, parseLogLevel("debug"))
-	assert.Equal(t, log4go.INFO, parseLogLevel("INFO"))
-	assert.Equal(t, log4go.WARNING, parseLogLevel("warning"))
-	assert.Equal(t, log4go.ERROR, parseLogLevel("error"))
-	assert.Equal(t, log4go.DEBUG, parseLogLevel("other"))
-
+func TestInitialLogger(t *testing.T) {
 	old, _ := os.Getwd()
 	tmp := t.TempDir()
 	assert.NoError(t, os.Chdir(tmp))
 	defer os.Chdir(old)
 	assert.True(t, InitialLogger("x.log", "info", true))
+	log.Infof("hello %s", "world")
+	assert.NoError(t, log.Sync())
 	_, err := os.Stat(filepath.Join(tmp, "logs", "x.log"))
 	assert.NoError(t, err)
+	// console-only re-initialisation must also succeed
 	assert.True(t, InitialLogger("", "info", false))
+	// zap's os.Stdout.Sync returns a benign "bad file descriptor" on pipes,
+	// so Close on a console logger is not asserted to be error-free.
+	_ = log.Close()
+}
+
+// TestInitialLoggerUnusableFile ensures startup fails when the target log file
+// cannot be opened (here logs/blocked is a regular file, so logs/blocked/run.log
+// is not creatable), rather than reporting success and logging nowhere.
+func TestInitialLoggerUnusableFile(t *testing.T) {
+	old, _ := os.Getwd()
+	tmp := t.TempDir()
+	assert.NoError(t, os.Chdir(tmp))
+	defer os.Chdir(old)
+	assert.NoError(t, os.MkdirAll("logs", 0755))
+	assert.NoError(t, os.WriteFile(filepath.Join("logs", "blocked"), []byte("x"), 0644))
+	assert.False(t, InitialLogger("blocked/run.log", "info", true))
+	_ = log.Close()
+}
+
+// TestInitialLoggerFileOwnerOnly ensures the startup probe creates the log file
+// without group/other access (logs may contain synced record content).
+func TestInitialLoggerFileOwnerOnly(t *testing.T) {
+	old, _ := os.Getwd()
+	tmp := t.TempDir()
+	assert.NoError(t, os.Chdir(tmp))
+	defer os.Chdir(old)
+	assert.True(t, InitialLogger("perm.log", "info", true))
+	info, err := os.Stat(filepath.Join("logs", "perm.log"))
+	assert.NoError(t, err)
+	assert.Zero(t, info.Mode().Perm()&0077, "log file must not be group/other accessible")
+	_ = log.Close()
 }
 
 func TestMongodbDynamoIgnoreError(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"nimo-shake/common"
 
 	"github.com/aws/aws-sdk-go/service/dynamodb"
-	LOG "nimo-shake/third_party/log4go"
+	LOG "nimo-shake/pkg/log"
 )
 
 type Writer interface {

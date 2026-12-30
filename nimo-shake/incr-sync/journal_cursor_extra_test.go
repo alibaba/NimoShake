@@ -5,34 +5,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"nimo-shake/checkpoint"
-	"nimo-shake/third_party/log4go"
+	"nimo-shake/pkg/log"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
 	streams "github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	"github.com/stretchr/testify/assert"
 )
-
-// capacityCapture turns the synchronous "at capacity" log line emitted by
-// waitCapacity into a deterministic signal that the worker has entered the
-// full-capacity wait (it logs immediately before sleeping).
-type capacityCapture struct {
-	ch   chan struct{}
-	once sync.Once
-}
-
-func (c *capacityCapture) LogWrite(rec *log4go.LogRecord) {
-	if strings.Contains(rec.Message, "at capacity") {
-		c.once.Do(func() { close(c.ch) })
-	}
-}
-
-func (c *capacityCapture) Close() {}
 
 func TestDrainReplaysAndFinishes(t *testing.T) {
 	s, err := openSpool(filepath.Join(t.TempDir(), "cdc"), "", 1)
@@ -66,9 +49,9 @@ func TestDrainEmptySpool(t *testing.T) {
 }
 
 func TestWaitCapacityUnblocksOnAck(t *testing.T) {
-	// Capturing the capacity log line mutates the shared log4go.Global filter
-	// map, which would race with logging goroutines from other tests. Run the
-	// check in an isolated subprocess that executes only this test.
+	// Run the check in an isolated subprocess so installing a file logger does
+	// not leak logger state into other tests. pkg/log swaps the logger atomically
+	// (race-free), unlike the old log4go global filter map.
 	if os.Getenv("NIMO_JOURNAL_CAPACITY_SUBPROC") != "1" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestWaitCapacityUnblocksOnAck$", "-test.timeout=60s")
 		cmd.Env = append(os.Environ(), "NIMO_JOURNAL_CAPACITY_SUBPROC=1")
@@ -88,22 +71,27 @@ func TestWaitCapacityUnblocksOnAck(t *testing.T) {
 	s.limit = 1 // force the spool to report full
 	s.mu.Unlock()
 
-	// Wait for an observable signal that the worker has entered the full-capacity
-	// wait, rather than guessing with a sleep; an always-nil implementation never
-	// logs and so fails the wait below.
-	cap := &capacityCapture{ch: make(chan struct{})}
-	log4go.AddFilter("capacity-capture", log4go.WARNING, cap)
-	defer func() {
-		delete(log4go.Global, "capacity-capture")
-		cap.Close()
-	}()
+	// Install an unbuffered file logger and use the synchronous "at capacity"
+	// log line as a deterministic signal that the worker entered the full wait;
+	// an always-nil implementation never logs and so fails the wait below.
+	logDir := t.TempDir()
+	if err := log.New("warn", logDir, "cap.log", true, 500, 7, 0); err != nil {
+		t.Fatalf("install file logger: %v", err)
+	}
+	logFile := filepath.Join(logDir, "cap.log")
 
 	done := make(chan error, 1)
 	go func() { done <- s.waitCapacity() }()
-	select {
-	case <-cap.ch:
-	case <-time.After(15 * time.Second):
-		t.Fatal("worker never entered the full-capacity wait")
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		b, _ := os.ReadFile(logFile)
+		if strings.Contains(string(b), "at capacity") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("worker never entered the full-capacity wait")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	// Having entered the full wait, it must still be blocked before the ack.
 	select {
