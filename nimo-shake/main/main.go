@@ -15,7 +15,7 @@ import (
 	"nimo-shake/run"
 
 	"github.com/gugemichael/nimo4go"
-	LOG "github.com/vinllen/log4go"
+	LOG "nimo-shake/third_party/log4go"
 )
 
 type Exit struct{ Code int }

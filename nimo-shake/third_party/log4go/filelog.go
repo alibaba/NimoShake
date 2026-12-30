@@ -10,8 +10,10 @@ import (
 
 // This log writer sends output to a file
 type FileLogWriter struct {
-	rec chan *LogRecord
-	rot chan bool
+	rec      chan *LogRecord
+	rot      chan bool
+	done     chan struct{}
+	finished chan struct{}
 
 	// The opened file
 	filename string
@@ -42,12 +44,32 @@ type FileLogWriter struct {
 
 // This is the FileLogWriter's output method
 func (w *FileLogWriter) LogWrite(rec *LogRecord) {
-	w.rec <- rec
+	// Once shutdown has started, drop the record without enqueueing it. The
+	// non-blocking check makes a post-Close write a no-op even when the queue
+	// still has room (a plain select could otherwise pick the send case).
+	select {
+	case <-w.done:
+		return
+	default:
+	}
+	select {
+	case w.rec <- rec:
+		// send succeed
+	case <-w.done:
+		// logger closed; drop the record instead of panicking on a closed channel
+		return
+	}
 }
 
 func (w *FileLogWriter) Close() {
-	close(w.rec)
-	w.file.Sync()
+	close(w.done)
+	// Wait for the writer goroutine to drain buffered records, sync and close
+	// the file, so Close is a persistence barrier rather than a best effort.
+	// The timeout bounds the wait if the writer is stuck on a slow device.
+	select {
+	case <-w.finished:
+	case <-time.After(2 * time.Second):
+	}
 }
 
 // NewFileLogWriter creates a new LogWriter which writes to the given file and
@@ -58,11 +80,14 @@ func (w *FileLogWriter) Close() {
 // to configure log rotation based on lines, size, and daily.
 //
 // The standard log-line format is:
-//   [%D %T] [%L] (%S) %M
+//
+//	[%D %T] [%L] (%S) %M
 func NewFileLogWriter(fname string, rotate bool) *FileLogWriter {
 	w := &FileLogWriter{
 		rec:       make(chan *LogRecord, LogBufferLength),
 		rot:       make(chan bool),
+		done:      make(chan struct{}),
+		finished:  make(chan struct{}),
 		filename:  fname,
 		format:    "[%D %T] [%L] (%S) %M",
 		rotate:    rotate,
@@ -79,8 +104,10 @@ func NewFileLogWriter(fname string, rotate bool) *FileLogWriter {
 		defer func() {
 			if w.file != nil {
 				fmt.Fprint(w.file, FormatLogRecord(w.trailer, &LogRecord{Created: time.Now()}))
+				w.file.Sync()
 				w.file.Close()
 			}
+			close(w.finished)
 		}()
 
 		for {
@@ -94,31 +121,56 @@ func NewFileLogWriter(fname string, rotate bool) *FileLogWriter {
 				if !ok {
 					return
 				}
-				now := time.Now()
-				if (w.maxlines > 0 && w.maxlines_curlines >= w.maxlines) ||
-					(w.maxsize > 0 && w.maxsize_cursize >= w.maxsize) ||
-					(w.daily && now.Day() != w.daily_opendate) {
-					if err := w.intRotate(); err != nil {
-						fmt.Fprintf(os.Stderr, "FileLogWriter(%q): %s\n", w.filename, err)
+				if !w.process(rec) {
+					return
+				}
+			case <-w.done:
+				// Drain remaining buffered records before exiting so a Close
+				// does not lose the tail of the log.
+				for {
+					select {
+					case rec, ok := <-w.rec:
+						if !ok {
+							return
+						}
+						if !w.process(rec) {
+							return
+						}
+					default:
 						return
 					}
 				}
-
-				// Perform the write
-				n, err := fmt.Fprint(w.file, FormatLogRecord(w.format, rec))
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "FileLogWriter(%q): %s\n", w.filename, err)
-					return
-				}
-
-				// Update the counts
-				w.maxlines_curlines++
-				w.maxsize_cursize += n
 			}
 		}
 	}()
 
 	return w
+}
+
+// process applies rotation rules and writes one record. It returns false when
+// the writer must stop (rotation or write failure).
+func (w *FileLogWriter) process(rec *LogRecord) bool {
+	now := time.Now()
+	if (w.maxlines > 0 && w.maxlines_curlines >= w.maxlines) ||
+		(w.maxsize > 0 && w.maxsize_cursize >= w.maxsize) ||
+		(w.daily && now.Day() != w.daily_opendate) {
+		if err := w.intRotate(); err != nil {
+			fmt.Fprintf(os.Stderr, "FileLogWriter(%q): %s\n", w.filename, err)
+			return false
+		}
+	}
+
+	// Perform the write
+	n, err := fmt.Fprint(w.file, FormatLogRecord(w.format, rec))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FileLogWriter(%q): %s\n", w.filename, err)
+		return false
+	}
+
+	// Update the counts
+	w.maxlines_curlines++
+	w.maxsize_cursize += n
+	return true
 }
 
 // Request that the logs rotate

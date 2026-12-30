@@ -10,7 +10,7 @@ import (
 	"nimo-shake/qps"
 
 	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
-	LOG "github.com/vinllen/log4go"
+	LOG "nimo-shake/third_party/log4go"
 )
 
 const (

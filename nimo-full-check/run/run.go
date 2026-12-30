@@ -6,7 +6,7 @@ import (
 	shakeUtils "nimo-shake/common"
 	shakeConf "nimo-shake/configure"
 
-	LOG "github.com/vinllen/log4go"
+	LOG "nimo-shake/third_party/log4go"
 )
 
 func Start() {

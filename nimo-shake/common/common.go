@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	LOG "github.com/vinllen/log4go"
+	LOG "nimo-shake/third_party/log4go"
 )
 
 const (

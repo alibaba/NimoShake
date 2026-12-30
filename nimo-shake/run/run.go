@@ -11,7 +11,7 @@ import (
 
 	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	"github.com/gugemichael/nimo4go"
-	LOG "github.com/vinllen/log4go"
+	LOG "nimo-shake/third_party/log4go"
 )
 
 func incrStart(streamMap map[string]*dynamodbstreams.Stream, ckptWriter checkpoint.Writer) {

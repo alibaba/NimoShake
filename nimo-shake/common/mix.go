@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/nightlyone/lockfile"
-	LOG "github.com/vinllen/log4go"
+	LOG "nimo-shake/third_party/log4go"
 )
 
 func WritePid(id string) (err error) {

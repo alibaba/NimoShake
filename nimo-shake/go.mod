@@ -8,7 +8,6 @@ require (
 	github.com/jinzhu/copier v0.3.5
 	github.com/nightlyone/lockfile v1.0.0
 	github.com/stretchr/testify v1.6.1
-	github.com/vinllen/log4go v0.0.0-20180514124125-3848a366df9d
 	github.com/vinllen/mgo v0.0.0-20220329061231-e5ecea62f194
 	go.mongodb.org/mongo-driver v1.16.1
 )

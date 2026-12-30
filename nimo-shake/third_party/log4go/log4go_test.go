@@ -94,7 +94,14 @@ var logRecordWriteTests = []struct {
 }
 
 func TestConsoleLogWriter(t *testing.T) {
-	console := NewConsoleLogWriter()
+	// Construct the writer directly instead of NewConsoleLogWriter, which would
+	// also start a goroutine consuming the same channel and writing to stdout,
+	// racing with the pipe reader below and intermittently hanging the test.
+	console := &ConsoleLogWriter{
+		format: "[%T %D] [%L] (%S) %M",
+		w:      make(chan *LogRecord, LogBufferLength),
+		done:   make(chan struct{}),
+	}
 
 	r, w := io.Pipe()
 	go console.run(w)
@@ -413,9 +420,6 @@ func TestXMLConfig(t *testing.T) {
 	if fname := log["xmllog"].LogWriter.(*FileLogWriter).file.Name(); fname != "trace.xml" {
 		t.Errorf("XMLConfig: Expected xmllog to have opened %s, found %s", "trace.xml", fname)
 	}
-
-	// Move XML log file
-	os.Rename(configfile, "examples/"+configfile) // Keep this so that an example with the documentation is available
 }
 
 func BenchmarkFormatLogRecord(b *testing.B) {
