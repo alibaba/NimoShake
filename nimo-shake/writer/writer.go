@@ -36,7 +36,9 @@ func NewWriter(name, address string, ns utils.NS, logLevel string) Writer {
 			return w
 		}
 	case utils.TargetTypeAliyunDynamoProxy:
-		return NewDynamoProxyWriter(name, address, ns, logLevel)
+		if w := NewDynamoProxyWriter(name, address, ns, logLevel); w != nil {
+			return w
+		}
 	default:
 		LOG.Crashf("unknown writer[%v]", name)
 	}

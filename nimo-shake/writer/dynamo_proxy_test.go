@@ -147,9 +147,11 @@ func TestDynamoProxyWriter(t *testing.T) {
 	conf.Options.FullEnableIndexUser = true
 
 	ns := utils.NS{Database: "db", Collection: "tbl"}
-	dpw := NewDynamoProxyWriter("proxy", srv.URL, ns, "info")
-	assert.NotNil(t, dpw)
-	assert.Equal(t, "proxy", dpw.String())
+	dpw, ok := NewWriter(utils.TargetTypeAliyunDynamoProxy, srv.URL, ns, "info").(*DynamoProxyWriter)
+	if !ok || dpw == nil {
+		t.Fatal("expected a non-nil DynamoProxyWriter from NewWriter")
+	}
+	assert.Equal(t, utils.TargetTypeAliyunDynamoProxy, dpw.String())
 	assert.NotNil(t, dpw.GetSession())
 	dpw.PassTableDesc(&dynamodb.TableDescription{})
 	_ = NewDynamoProxyWriter("proxy-debug", srv.URL, ns, "debug")
