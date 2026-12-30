@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io/ioutil"
 	"net/http"
 	"net/http/httptest"
@@ -12,10 +13,13 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	utils "nimo-shake/common"
 	"nimo-shake/configure"
 	"nimo-shake/filter"
+
+	"go.mongodb.org/mongo-driver/bson"
 )
 
 func runMainForTest(t *testing.T, args []string) interface{} {
@@ -148,13 +152,31 @@ func TestMainLoggerInitFailure(t *testing.T) {
 func TestMainFullResumeStartupSuccess(t *testing.T) {
 	mongoURL := os.Getenv("NIMO_TEST_URL")
 	if mongoURL == "" {
-		mongoURL = "mongodb://127.0.0.1:27119"
+		t.Skip("integration test requires NIMO_TEST_URL to be set explicitly")
 	}
 	conn, err := utils.NewMongoCommunityConn(mongoURL, utils.ConnectModePrimary, true)
 	if err != nil {
 		t.Skipf("local mongo not reachable: %v", err)
 	}
-	conn.Close()
+	defer conn.Close()
+
+	db := fmt.Sprintf("test_main_startup_%d_%d", time.Now().UnixNano(), os.Getpid())
+	existing, err := conn.Client.Database(db).ListCollectionNames(context.Background(), bson.M{})
+	if err != nil {
+		t.Fatalf("list collections in %q: %v", db, err)
+	}
+	if len(existing) != 0 {
+		t.Fatalf("destination database %q already has collections %v; refusing destructive cleanup", db, existing)
+	}
+	// Register cleanup only after confirming the database does not pre-exist, so
+	// this test can only drop the database it created itself.
+	t.Cleanup(func() {
+		c, err := utils.NewMongoCommunityConn(mongoURL, utils.ConnectModePrimary, true)
+		if err == nil {
+			_ = c.Client.Database(db).Drop(context.Background())
+			c.Close()
+		}
+	})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := ioutil.ReadAll(r.Body)
@@ -205,7 +227,6 @@ func TestMainFullResumeStartupSuccess(t *testing.T) {
 	if err := os.Mkdir(resumeDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	db := "main_startup_" + strings.ReplaceAll(t.Name(), "/", "_")
 	body := strings.Replace(validConfBody, "mongodb://127.0.0.1:27119", mongoURL, 1)
 	body = strings.Replace(body, "id = orders", "id = "+db, 1)
 	body += "source.endpoint_url = " + srv.URL + "\n" +
@@ -213,13 +234,6 @@ func TestMainFullResumeStartupSuccess(t *testing.T) {
 		"full.resume = true\n" +
 		"full.resume.dir = " + resumeDir + "\n" +
 		"full.executor.insert_on_dup_update = true\n"
-	t.Cleanup(func() {
-		c, err := utils.NewMongoCommunityConn(mongoURL, utils.ConnectModePrimary, true)
-		if err == nil {
-			_ = c.Client.Database(db).Drop(context.Background())
-			c.Close()
-		}
-	})
 	confPath := writeConf(t, body)
 	if p := runMainForTest(t, []string{"nimo-shake", "-conf=" + confPath}); p != nil {
 		t.Fatalf("unexpected panic: %#v", p)
