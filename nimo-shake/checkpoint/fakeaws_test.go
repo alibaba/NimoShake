@@ -19,18 +19,24 @@ import (
 // fakeDynamo is a minimal JSON-protocol endpoint for the DynamoDB and
 // DynamoDBStreams calls exercised by checkpoint management.
 type fakeDynamo struct {
-	mu              sync.Mutex
-	tables          []string
-	latest          map[string]string
-	streamDisabled  bool
-	streams         []map[string]interface{}
-	describe        map[string]map[string]interface{}
-	getRecords      map[string]map[string]interface{}
-	failListTables  bool
-	failListStreams bool
-	failGetRecords  bool
-	updateTables    []string
-	calls           map[string]int
+	mu                sync.Mutex
+	tables            []string
+	latest            map[string]string
+	streamDisabled    bool
+	streams           []map[string]interface{}
+	streamPages       map[string]map[string]interface{}
+	describe          map[string]map[string]interface{}
+	getRecords        map[string]map[string]interface{}
+	failListTables    bool
+	failListStreams   bool
+	listStreamsFailAt int
+	failGetRecords    bool
+	describeFailAt    int
+	failUpdateTable   bool
+	iteratorErrors    map[string]bool
+	recordsErrors     map[string]bool
+	updateTables      []string
+	calls             map[string]int
 }
 
 func (f *fakeDynamo) count(target string) int {
@@ -56,6 +62,7 @@ func (f *fakeDynamo) serve(w http.ResponseWriter, r *http.Request) {
 		f.calls = map[string]int{}
 	}
 	f.calls[suffix]++
+	callNum := f.calls[suffix]
 	f.mu.Unlock()
 
 	fail := func(code, msg string) {
@@ -91,20 +98,39 @@ func (f *fakeDynamo) serve(w http.ResponseWriter, r *http.Request) {
 		}})
 	case "UpdateTable":
 		name, _ := req["TableName"].(string)
+		if f.failUpdateTable {
+			fail("InternalServerError", "update table failed")
+			return
+		}
 		f.mu.Lock()
 		f.updateTables = append(f.updateTables, name)
 		f.mu.Unlock()
 		ok(map[string]interface{}{"TableDescription": map[string]interface{}{"TableName": name}})
 	case "ListStreams":
-		if f.failListStreams {
+		if f.failListStreams || (f.listStreamsFailAt > 0 && callNum == f.listStreamsFailAt) {
 			fail("InternalServerError", "list streams failed")
 			return
 		}
 		f.mu.Lock()
+		pages := f.streamPages
 		streams := append([]map[string]interface{}(nil), f.streams...)
 		f.mu.Unlock()
+		if pages != nil {
+			start, _ := req["ExclusiveStartStreamArn"].(string)
+			page, exists := pages[start]
+			if !exists {
+				fail("ResourceNotFoundException", "stream page not found")
+				return
+			}
+			ok(page)
+			return
+		}
 		ok(map[string]interface{}{"Streams": streams})
 	case "DescribeStream":
+		if f.describeFailAt > 0 && callNum == f.describeFailAt {
+			fail("InternalServerError", "describe stream failed")
+			return
+		}
 		arn, _ := req["StreamArn"].(string)
 		f.mu.Lock()
 		if after, _ := req["ExclusiveStartShardId"].(string); after != "" {
@@ -120,6 +146,13 @@ func (f *fakeDynamo) serve(w http.ResponseWriter, r *http.Request) {
 	case "GetShardIterator":
 		sid, _ := req["ShardId"].(string)
 		typ, _ := req["ShardIteratorType"].(string)
+		f.mu.Lock()
+		iteratorErr := f.iteratorErrors[sid]
+		f.mu.Unlock()
+		if iteratorErr {
+			fail("InternalServerError", "get shard iterator failed")
+			return
+		}
 		ok(map[string]interface{}{"ShardIterator": "it-" + sid + "-" + typ})
 	case "GetRecords":
 		if f.failGetRecords {
@@ -129,7 +162,12 @@ func (f *fakeDynamo) serve(w http.ResponseWriter, r *http.Request) {
 		it, _ := req["ShardIterator"].(string)
 		f.mu.Lock()
 		out, exists := f.getRecords[it]
+		recordsErr := f.recordsErrors[it]
 		f.mu.Unlock()
+		if recordsErr {
+			fail("InternalServerError", "get records failed")
+			return
+		}
 		if !exists {
 			ok(map[string]interface{}{"Records": []interface{}{}})
 			return

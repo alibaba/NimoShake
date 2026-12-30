@@ -41,6 +41,11 @@ type isFakeStreams struct {
 	records        map[string]map[string]interface{}
 	shardIters     []string
 	getRecordsArgs []string
+
+	// Optional DescribeStream behaviour used by focused fetcher tests.
+	describeStatus string
+	describePages  [][]map[string]interface{}
+	describeErr    bool
 }
 
 func (f *isFakeStreams) serve(w http.ResponseWriter, r *http.Request) {
@@ -57,21 +62,45 @@ func (f *isFakeStreams) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch target {
 	case "DescribeStream":
+		if f.describeErr {
+			w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+			w.WriteHeader(400)
+			_ = json.NewEncoder(w).Encode(map[string]string{"__type": "InternalServerError", "message": "describe failed"})
+			return
+		}
 		arn, _ := req["StreamArn"].(string)
 		f.mu.Lock()
 		shards := f.shards[arn]
+		pages := f.describePages
+		status := f.describeStatus
 		f.mu.Unlock()
+		if status == "" {
+			status = dynamodbstreams.StreamStatusEnabled
+		}
+		var last string
+		if len(pages) > 0 {
+			if _, has := req["ExclusiveStartShardId"]; has && len(pages) > 1 {
+				shards = pages[1]
+			} else {
+				shards = pages[0]
+				if len(pages) > 1 {
+					last = "shardId-000000000000000000000999"
+				}
+			}
+		}
 		if shards == nil {
 			shards = []map[string]interface{}{}
 		}
-		ok(map[string]interface{}{
-			"StreamDescription": map[string]interface{}{
-				"StreamArn":    arn,
-				"TableName":    fsTable,
-				"StreamStatus": "ENABLED",
-				"Shards":       shards,
-			},
-		})
+		desc := map[string]interface{}{
+			"StreamArn":    arn,
+			"TableName":    fsTable,
+			"StreamStatus": status,
+			"Shards":       shards,
+		}
+		if last != "" {
+			desc["LastEvaluatedShardId"] = last
+		}
+		ok(map[string]interface{}{"StreamDescription": desc})
 	case "GetShardIterator":
 		sid, _ := req["ShardId"].(string)
 		typ, _ := req["ShardIteratorType"].(string)
