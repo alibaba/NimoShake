@@ -4,7 +4,7 @@ import (
 	"strings"
 )
 
-func AppendStringList(input []string, list []*string) ([]string) {
+func AppendStringList(input []string, list []*string) []string {
 	for _, ele := range list {
 		input = append(input, *ele)
 	}
@@ -32,7 +32,7 @@ func FindFirstErrorIndexAndMessage(error string) (int, string, bool) {
 	indexVal := 0
 	for i := index + len(subIndex); i < len(error) && error[i] != ']'; i++ {
 		// fmt.Printf("%c %d\n", rune(error[i]), int(error[i] - '0'))
-		indexVal = indexVal * 10 + int(error[i] - '0')
+		indexVal = indexVal*10 + int(error[i]-'0')
 	}
 
 	index = strings.Index(error, subMsg)
@@ -53,15 +53,16 @@ func FindFirstErrorIndexAndMessage(error string) (int, string, bool) {
 			stack += 1
 		}
 	}
-	msg := error[index + len(subMsg): i]
+	msg := error[index+len(subMsg) : i]
 
 	index = strings.Index(error, subDup)
 	if index == -1 {
 		return indexVal, msg, false
 	}
 	i = index + len(subMsg)
-	for ; i < len(error) && error[i] != ']'; i++ {}
-	dupVal := error[index + len(subMsg):i]
+	for ; i < len(error) && error[i] != ']'; i++ {
+	}
+	dupVal := error[index+len(subMsg) : i]
 
 	return indexVal, msg, dupVal == "true"
 }
