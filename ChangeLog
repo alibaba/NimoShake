@@ -1,3 +1,21 @@
+2026-12-31
+	* VERSION: 1.0.15
+    * IMPROVE: #34, build hypervisor in build.sh and fix start.sh arguments (thanks @wuyanan1993)
+    * REFINE: #36, mark sync_mode=incr as unsupported in the sample configuration
+    * FEATURE: #37, add checkMode parameter to nimo-full-check for bidirectional verification (thanks @lkorcm)
+    * BUGFIX: #43, #44, repair baseline tests and fix NS conversion panic, checkpoint and writer error handling
+    * BUGFIX: #38, preserve DynamoDB numeric precision and filtered stream updates (thanks @susunola)
+    * BUGFIX: #39, guard table selection, destructive operations and checkpoint reuse (thanks @susunola)
+    * FEATURE: #42, add strict bidirectional verification and actionable exit codes to nimo-full-check (thanks @susunola)
+    * FEATURE: #40, resume interrupted full copies from acknowledged DynamoDB scan pages (thanks @susunola)
+    * FEATURE: #41, advance stream checkpoints after writes and add optional disk-backed replay (thanks @susunola)
+    * IMPROVE: #47, #48, #49, #50, replace log4go with a zap-based pkg/log and fix the send-on-closed-channel panic
+    * BUGFIX: #52, guard nil DynamoProxyWriter before interface conversion (thanks @banfushen)
+    * BUGFIX: #51, #53, restore address and reason in MongoDB connection errors
+    * REFINE: #55, fix listener and metric data races and raise combined coverage above 90%
+    * BUGFIX: #56, #58, upgrade mongo-driver to v1.17.10 (GO-2026-5327)
+    * IMPROVE: #59, #60, add GitHub Actions workflow for build, lint, unit tests and coverage, and a CI status badge in README
+
 2025-07-04
 	* VERSION: 1.0.14
     * IMPROVE: adapt shard split scene
