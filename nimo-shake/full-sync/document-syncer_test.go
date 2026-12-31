@@ -1,11 +1,11 @@
 package full_sync
 
 import (
-	"testing"
 	"fmt"
 	"github.com/stretchr/testify/assert"
-	"time"
 	"nimo-shake/configure"
+	"testing"
+	"time"
 )
 
 func TestDocumentSyncer(t *testing.T) {
@@ -27,12 +27,12 @@ func TestDocumentSyncer(t *testing.T) {
 		}
 		go docSyncer.Run()
 
-		for i := 0; i < batchNumber - 5; i++ {
-			docSyncer.inputChan<-i
+		for i := 0; i < batchNumber-5; i++ {
+			docSyncer.inputChan <- i
 		}
 
 		out := <-UT_TestDocumentSyncer_Chan
-		assert.Equal(t, batchNumber - 5, len(out), "should be equal")
+		assert.Equal(t, batchNumber-5, len(out), "should be equal")
 		for i := 0; i < len(out); i++ {
 			assert.Equal(t, i, out[i].(int), "should be equal")
 		}
@@ -51,8 +51,8 @@ func TestDocumentSyncer(t *testing.T) {
 		}
 		go docSyncer.Run()
 
-		for i := 0; i < batchNumber + 5; i++ {
-			docSyncer.inputChan<-i
+		for i := 0; i < batchNumber+5; i++ {
+			docSyncer.inputChan <- i
 		}
 
 		out := make([]interface{}, 0)
@@ -82,17 +82,17 @@ func TestDocumentSyncer(t *testing.T) {
 		}
 		go docSyncer.Run()
 
-		for i := 0; i < batchNumber - 10; i++ {
-			docSyncer.inputChan<-i
+		for i := 0; i < batchNumber-10; i++ {
+			docSyncer.inputChan <- i
 		}
 		time.Sleep((batchTimeout + 2) * time.Second)
-		for i := batchNumber - 10; i < batchNumber + 5; i++ {
-			docSyncer.inputChan<-i
+		for i := batchNumber - 10; i < batchNumber+5; i++ {
+			docSyncer.inputChan <- i
 		}
 
 		out := make([]interface{}, 0)
 		out1 := <-UT_TestDocumentSyncer_Chan
-		assert.Equal(t, batchNumber - 10, len(out1), "should be equal")
+		assert.Equal(t, batchNumber-10, len(out1), "should be equal")
 		out = append(out, out1...)
 
 		out2 := <-UT_TestDocumentSyncer_Chan

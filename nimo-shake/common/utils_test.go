@@ -1,15 +1,15 @@
 package utils
 
 import (
-	"testing"
 	"fmt"
+	"testing"
 
-	"github.com/vinllen/mgo/bson"
-	"github.com/stretchr/testify/assert"
-	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
 	"github.com/aws/aws-sdk-go/aws"
-	"strings"
+	"github.com/aws/aws-sdk-go/service/dynamodbstreams"
+	"github.com/stretchr/testify/assert"
+	"github.com/vinllen/mgo/bson"
 	"reflect"
+	"strings"
 )
 
 func TestCompareBson(t *testing.T) {
@@ -64,9 +64,9 @@ func TestCompareBson(t *testing.T) {
 		}
 		second := bson.M{
 			"_id": "fuck",
-			"c": []string{"1", "aaa"},
-			"b": 2,
-			"a": 1,
+			"c":   []string{"1", "aaa"},
+			"b":   2,
+			"a":   1,
 		}
 		equal, err := CompareBson(first, second)
 		assert.Equal(t, nil, err, "should be equal")
@@ -83,21 +83,21 @@ func TestBuildShardTree_TraverseShard_CalMd5(t *testing.T) {
 		nr++
 
 		// inheritance relationship: father->son direct edge
-		set := map[string]struct{} {
-			"1->2": {},
-			"2->3": {},
-			"2->4": {},
-			"5->6": {},
-			"7->8": {},
-			"7->9": {},
-			"10->11": {},
-			"11->12": {},
-			"12->13": {},
-			"13->14": {},
-			"13->15": {},
-			"nil->1": {},
-			"nil->5": {},
-			"nil->7": {},
+		set := map[string]struct{}{
+			"1->2":    {},
+			"2->3":    {},
+			"2->4":    {},
+			"5->6":    {},
+			"7->8":    {},
+			"7->9":    {},
+			"10->11":  {},
+			"11->12":  {},
+			"12->13":  {},
+			"13->14":  {},
+			"13->15":  {},
+			"nil->1":  {},
+			"nil->5":  {},
+			"nil->7":  {},
 			"nil->10": {},
 		}
 		shards := make([]*dynamodbstreams.Shard, 0)
@@ -138,8 +138,7 @@ func TestBuildShardTree_TraverseShard_CalMd5(t *testing.T) {
 		nr++
 
 		// inheritance relationship: father->son direct edge
-		set := map[string]struct{} {
-		}
+		set := map[string]struct{}{}
 		shards := make([]*dynamodbstreams.Shard, 0)
 		for key := range set {
 			inheritance := strings.Split(key, "->")
@@ -177,16 +176,16 @@ func TestBuildShardTree_TraverseShard_CalMd5(t *testing.T) {
 		nr++
 
 		// inheritance relationship: father->son direct edge
-		set := map[string]struct{} {
-			"1->2": {},
-			"1->3": {},
-			"2->4": {},
-			"2->5": {},
-			"2->6": {},
-			"2->7": {},
-			"3->8": {},
-			"3->9": {},
-			"6->10": {},
+		set := map[string]struct{}{
+			"1->2":   {},
+			"1->3":   {},
+			"2->4":   {},
+			"2->5":   {},
+			"2->6":   {},
+			"2->7":   {},
+			"3->8":   {},
+			"3->9":   {},
+			"6->10":  {},
 			"10->11": {},
 			"11->12": {},
 		}
@@ -228,16 +227,16 @@ func TestBuildShardTree_TraverseShard_CalMd5(t *testing.T) {
 		nr++
 
 		// inheritance relationship: father->son direct edge
-		set := map[string]struct{} {
-			"1->2": {},
-			"1->3": {},
-			"2->4": {},
-			"2->5": {},
-			"2->6": {},
-			"2->7": {},
-			"3->8": {},
-			"3->9": {},
-			"6->10": {},
+		set := map[string]struct{}{
+			"1->2":   {},
+			"1->3":   {},
+			"2->4":   {},
+			"2->5":   {},
+			"2->6":   {},
+			"2->7":   {},
+			"3->8":   {},
+			"3->9":   {},
+			"6->10":  {},
 			"10->11": {},
 			"11->12": {},
 		}
@@ -293,7 +292,7 @@ func TestBuildShardTree_TraverseShard_CalMd5(t *testing.T) {
 		nr++
 
 		// inheritance relationship: father->son direct edge
-		set := map[string]struct{} {
+		set := map[string]struct{}{
 			"1->2": {},
 			"1->3": {},
 		}
@@ -318,7 +317,7 @@ func TestBuildShardTree_TraverseShard_CalMd5(t *testing.T) {
 		assert.Equal(t, md52, md5, "should be equal")
 
 		// md53
-		set3 := map[string]struct{} {
+		set3 := map[string]struct{}{
 			"1->2": {},
 			"1->3": {},
 			"3->4": {},
@@ -340,8 +339,7 @@ func TestBuildShardTree_TraverseShard_CalMd5(t *testing.T) {
 		assert.Equal(t, false, md5 == md53, "should be equal")
 
 		// calculate empty shard lit
-		set4 := map[string]struct{} {
-		}
+		set4 := map[string]struct{}{}
 		shards4 := make([]*dynamodbstreams.Shard, 0)
 		for key := range set4 {
 			inheritance := strings.Split(key, "->")

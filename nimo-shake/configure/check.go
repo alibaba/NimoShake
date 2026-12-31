@@ -2,10 +2,10 @@ package conf
 
 import (
 	"bufio"
-	"strings"
-	"strconv"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"nimo-shake/common"
 )
