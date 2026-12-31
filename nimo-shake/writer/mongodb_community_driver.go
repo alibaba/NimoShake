@@ -243,7 +243,7 @@ func (mcw *MongoCommunityWriter) createPrimaryIndex(primaryIndexes []*dynamodb.K
 	// write shard key if target mongodb is sharding
 	if conf.Options.TargetMongoDBType == utils.TargetMongoDBTypeSharding {
 		res := mcw.conn.Client.Database("admin").RunCommand(nil, bson2.D{
-			{"enablesharding", mcw.ns.Database},
+			{Key: "enablesharding", Value: mcw.ns.Database},
 		})
 		if err := res.Err(); err != nil {
 			if strings.Contains(err.Error(), "sharding already enabled") == false {
@@ -253,9 +253,9 @@ func (mcw *MongoCommunityWriter) createPrimaryIndex(primaryIndexes []*dynamodb.K
 		}
 
 		res = mcw.conn.Client.Database("admin").RunCommand(nil, bson2.D{
-			{"shardCollection", mcw.ns.Str()},
-			{"key", bson2.M{primaryKeyWithType: "hashed"}},
-			{"options", bson2.M{"numInitialChunks": NumInitialChunks}},
+			{Key: "shardCollection", Value: mcw.ns.Str()},
+			{Key: "key", Value: bson2.M{primaryKeyWithType: "hashed"}},
+			{Key: "options", Value: bson2.M{"numInitialChunks": NumInitialChunks}},
 		})
 		if err := res.Err(); err != nil {
 			return fmt.Errorf("shard collection[%s] failed[%v]", mcw.ns, err)
@@ -305,7 +305,7 @@ func (mcw *MongoCommunityWriter) createSingleIndex(primaryIndexes []*dynamodb.Ke
 
 		var keysMap bson2.D
 		for _, ele := range indexList {
-			keysMap = append(keysMap, bson2.E{ele, 1})
+			keysMap = append(keysMap, bson2.E{Key: ele, Value: 1})
 		}
 		indexModel := mongo.IndexModel{
 			Keys:    keysMap,
