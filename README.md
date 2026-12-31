@@ -1,3 +1,5 @@
+[![CI](https://github.com/alibaba/NimoShake/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/alibaba/NimoShake/actions/workflows/ci.yml)
+
 NimoShake: sync from dynamodb to mongodb, including full sync and increase sync.<br>
 NimoFullCheck: check data consistency after syncing.<br>
 These two tools are developed and maintained by NoSQL Team in Alibaba-Cloud Database department.<br>
