@@ -106,7 +106,8 @@ func describeConfigError(err error) string {
 		return "directConnection cannot be combined with multiple hosts"
 	case strings.HasPrefix(detail, "lookup "):
 		return "SRV lookup failed for the URI host"
-	case strings.HasPrefix(detail, "failed to create internal authenticator"):
+	case strings.HasPrefix(detail, "failed to create internal authenticator"),
+		strings.HasPrefix(detail, "error creating authenticator"):
 		return "invalid authentication configuration"
 	default:
 		return "invalid URI"
