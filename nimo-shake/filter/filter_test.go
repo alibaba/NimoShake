@@ -1,8 +1,8 @@
 package filter
 
 import (
-	"testing"
 	"fmt"
+	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -21,7 +21,7 @@ func TestFilter(t *testing.T) {
 		}
 		Init("abc;efg;a", "")
 
-		assert.Equal(t, true, IsFilter("anc"), "should be equal")
+		assert.Equal(t, true, IsFilter("xyz"), "should be equal")
 		assert.Equal(t, true, IsFilter("ab"), "should be equal")
 		assert.Equal(t, false, IsFilter("abc"), "should be equal")
 		assert.Equal(t, false, IsFilter("efg"), "should be equal")
@@ -35,9 +35,9 @@ func TestFilter(t *testing.T) {
 			collectionWhiteMap: make(map[string]bool),
 			collectionBlackMap: make(map[string]bool),
 		}
-		Init("","abc;efg;a")
+		Init("", "abc;efg;a")
 
-		assert.Equal(t, false, IsFilter("anc"), "should be equal")
+		assert.Equal(t, false, IsFilter("xyz"), "should be equal")
 		assert.Equal(t, false, IsFilter("ab"), "should be equal")
 		assert.Equal(t, true, IsFilter("abc"), "should be equal")
 		assert.Equal(t, true, IsFilter("efg"), "should be equal")
@@ -51,9 +51,9 @@ func TestFilter(t *testing.T) {
 			collectionWhiteMap: make(map[string]bool),
 			collectionBlackMap: make(map[string]bool),
 		}
-		Init("","")
+		Init("", "")
 
-		assert.Equal(t, false, IsFilter("anc"), "should be equal")
+		assert.Equal(t, false, IsFilter("xyz"), "should be equal")
 		assert.Equal(t, false, IsFilter("ab"), "should be equal")
 		assert.Equal(t, false, IsFilter("abc"), "should be equal")
 		assert.Equal(t, false, IsFilter("efg"), "should be equal")

@@ -101,7 +101,7 @@ func sanitizeOptions() error {
 		} else {
 			newName := fmt.Sprintf("%v-%v", conf.Opts.DiffOutputFile, time.Now().Format(shakeUtils.GolangSecurityTime))
 			if err := os.Rename(conf.Opts.DiffOutputFile, newName); err != nil {
-				return fmt.Errorf("diffOutputFile dir[%v] rename to newFile[%v] failed[%v], need to be remvoed manullay",
+				return fmt.Errorf("diffOutputFile dir[%v] rename to newFile[%v] failed[%v], need to be removed manually",
 					conf.Opts.DiffOutputFile, newName, err)
 			}
 			if err = os.Mkdir(conf.Opts.DiffOutputFile, os.ModePerm); err != nil {

@@ -38,3 +38,12 @@ func TestStartupSummary(t *testing.T) {
 		t.Fatal("unexpected startup fields")
 	}
 }
+
+func TestCheckStorageRejectsReservedDestination(t *testing.T) {
+	for _, id := range []string{"", "admin", "config", "local", "ADMIN"} {
+		c := conf.Configuration{Id: id, TargetType: utils.TargetTypeMongo, SyncMode: utils.SyncModeFull}
+		if err := checkStorage(c, ""); err == nil {
+			t.Errorf("reserved destination database %q accepted", id)
+		}
+	}
+}

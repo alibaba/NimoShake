@@ -119,7 +119,7 @@ type ReplicationMetric struct {
 	// replication status
 	ReplStatus ReplicationStatus
 
-	isClosed bool
+	isClosed atomic.Bool
 }
 
 //var Metric *ReplicationMetric
@@ -138,7 +138,7 @@ func (metric *ReplicationMetric) init() {
 }
 
 func (metric *ReplicationMetric) Close() {
-	metric.isClosed = true
+	metric.isClosed.Store(true)
 }
 
 func (metric *ReplicationMetric) String() string {
@@ -159,7 +159,7 @@ func (metric *ReplicationMetric) startup() {
 		// items that need be reset
 		resetItems := []*MetricDelta{&metric.OplogSuccess}
 		for range time.NewTicker(1 * time.Second).C {
-			if metric.isClosed {
+			if metric.isClosed.Load() {
 				break
 			}
 

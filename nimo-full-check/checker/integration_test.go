@@ -31,6 +31,7 @@ type fcTable struct {
 	desc        map[string]interface{}
 	paginate    bool
 	scanErr     bool
+	scanRaw     map[string]interface{}
 	getErr      bool
 	describeErr bool
 	callsGet    int
@@ -103,6 +104,10 @@ func (f *fcFakeDynamo) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tbl.callsScan++
+		if tbl.scanRaw != nil {
+			ok(tbl.scanRaw)
+			return
+		}
 		if tbl.paginate && len(tbl.items) > 1 {
 			start, has := req["ExclusiveStartKey"]
 			if !has || start == nil {

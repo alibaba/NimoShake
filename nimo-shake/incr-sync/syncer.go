@@ -52,7 +52,7 @@ var (
 	ckptWriterG checkpoint.Writer
 )
 
-type IncrSycnMetric struct {
+type IncrSyncMetric struct {
 	recordsGet   uint64
 	recordsWrite uint64
 }

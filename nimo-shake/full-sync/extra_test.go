@@ -30,10 +30,22 @@ type fsTable struct {
 	items []map[string]interface{}
 }
 
+type fsFakeError struct {
+	code    string
+	message string
+}
+
 type fsFakeDynamo struct {
-	mu     sync.Mutex
-	tables map[string]*fsTable
-	calls  map[string]int
+	mu                sync.Mutex
+	tables            map[string]*fsTable
+	calls             map[string]int
+	listTablesErr     bool
+	deleteTableErr    bool
+	scanErr           bool
+	describeFailAfter int
+	scanFailures      map[int64][]fsFakeError
+	scanCalls         map[int64]int
+	onScan            func()
 }
 
 func (f *fsFakeDynamo) serve(w http.ResponseWriter, r *http.Request) {
@@ -49,16 +61,28 @@ func (f *fsFakeDynamo) serve(w http.ResponseWriter, r *http.Request) {
 		f.calls = map[string]int{}
 	}
 	f.calls[target]++
+	callNum := f.calls[target]
+	listTablesErr, deleteTableErr, scanErr := f.listTablesErr, f.deleteTableErr, f.scanErr
+	describeFailAfter := f.describeFailAfter
 	f.mu.Unlock()
 	ok := func(v interface{}) {
 		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
 		_ = json.NewEncoder(w).Encode(v)
+	}
+	fail := func(code, msg string) {
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"__type": code, "message": msg})
 	}
 	name, _ := req["TableName"].(string)
 	f.mu.Lock()
 	tbl := f.tables[name]
 	f.mu.Unlock()
 	if target == "ListTables" {
+		if listTablesErr {
+			fail("ValidationException", "list tables failed")
+			return
+		}
 		names := make([]string, 0, len(f.tables))
 		for n := range f.tables {
 			names = append(names, n)
@@ -74,12 +98,48 @@ func (f *fsFakeDynamo) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch target {
 	case "DescribeTable":
+		if describeFailAfter > 0 && callNum > describeFailAfter {
+			fail("ResourceNotFoundException", "table not found")
+			return
+		}
 		ok(map[string]interface{}{"Table": tbl.desc})
 	case "Scan":
+		if scanErr {
+			fail("ValidationException", "scan failed")
+			return
+		}
+		segment := int64(-1)
+		if v, ok := req["Segment"].(float64); ok {
+			segment = int64(v)
+		}
+		f.mu.Lock()
+		var plan []fsFakeError
+		idx := 0
+		if f.scanFailures != nil {
+			plan = f.scanFailures[segment]
+			if f.scanCalls == nil {
+				f.scanCalls = map[int64]int{}
+			}
+			idx = f.scanCalls[segment]
+			f.scanCalls[segment]++
+		}
+		hook := f.onScan
+		f.mu.Unlock()
+		if idx < len(plan) {
+			fail(plan[idx].code, plan[idx].message)
+			return
+		}
+		if hook != nil {
+			hook()
+		}
 		ok(map[string]interface{}{"Items": tbl.items, "Count": len(tbl.items), "ScannedCount": len(tbl.items)})
 	case "UpdateTable":
 		ok(map[string]interface{}{"TableDescription": tbl.desc})
 	case "DeleteTable":
+		if deleteTableErr {
+			fail("ValidationException", "delete failed")
+			return
+		}
 		f.mu.Lock()
 		delete(f.tables, name)
 		f.mu.Unlock()
