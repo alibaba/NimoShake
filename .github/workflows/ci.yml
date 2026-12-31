@@ -1,0 +1,181 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Format and vet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: nimo-shake/go.mod
+          cache-dependency-path: |
+            nimo-shake/go.sum
+            nimo-full-check/go.sum
+
+      # git ls-files keeps untracked bin/ and release staging directories out of
+      # the check.
+      - name: gofmt
+        run: |
+          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$unformatted" ]; then
+            echo "::error::these files are not gofmt-clean:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: |
+          (cd nimo-shake && go vet ./...)
+          (cd nimo-full-check && go vet ./...)
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: nimo-shake/go.mod
+          cache-dependency-path: |
+            nimo-shake/go.sum
+            nimo-full-check/go.sum
+
+      - name: Build both modules
+        run: |
+          (cd nimo-shake && go build ./...)
+          (cd nimo-full-check && go build ./...)
+
+      # Exercises build.sh, including the cross-compiled linux/darwin binaries
+      # and the gcc-built hypervisor that ship in the release tarball.
+      - name: Release build
+        run: bash build.sh
+
+  test:
+    name: Test (Go ${{ matrix.go }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.21.x', 'stable']
+    env:
+      NIMO_TEST_URL: mongodb://127.0.0.1:27119
+      NIMO_TEST_URL_SHARDING: mongodb://127.0.0.1:27118
+      NIMO_TEST_SYNC_TARGET: mongodb://127.0.0.1:27119
+      NIMO_TEST_CHECKPOINT_TARGET: mongodb://127.0.0.1:27119
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: |
+            nimo-shake/go.sum
+            nimo-full-check/go.sum
+
+      - name: Start MongoDB 4.4 fixture
+        run: bash scripts/ci-mongo-fixture.sh
+
+      - name: Test nimo-shake
+        working-directory: nimo-shake
+        run: |
+          go test -p 1 -count=1 -timeout 15m \
+            -covermode=atomic -coverpkg=./... \
+            -coverprofile=../coverage-shake.out ./...
+
+      - name: Test nimo-full-check
+        working-directory: nimo-full-check
+        run: |
+          go test -p 1 -count=1 -timeout 15m \
+            -covermode=atomic -coverpkg=./... \
+            -coverprofile=../coverage-full-check.out ./...
+
+      # The merged profile is gated once, on the oldest supported Go version.
+      - name: Coverage gate
+        if: matrix.go == '1.21.x'
+        run: |
+          set -euo pipefail
+          trap 'rm -f go.work' EXIT
+          {
+            head -n 1 coverage-shake.out
+            tail -n +2 coverage-shake.out
+            tail -n +2 coverage-full-check.out
+          } > coverage-merged.out
+          # go tool cover needs both modules in one workspace to resolve the
+          # module-prefixed paths in the merged profile.
+          printf 'go 1.21\nuse (\n\t./nimo-shake\n\t./nimo-full-check\n)\n' > go.work
+          total=$(go tool cover -func=coverage-merged.out | tail -n 1)
+          echo "$total"
+          pct=$(echo "$total" | grep -oE '[0-9]+\.[0-9]+%' | tail -n 1 | tr -d '%')
+          {
+            echo "### Combined coverage"
+            echo ""
+            echo '```'
+            echo "$total"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if awk -v pct="$pct" 'BEGIN { exit !(pct < 90) }'; then
+            echo "::error::combined coverage ${pct}% is below the 90% threshold"
+            exit 1
+          fi
+
+      - name: Upload coverage profile
+        if: matrix.go == '1.21.x'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            coverage-shake.out
+            coverage-full-check.out
+            coverage-merged.out
+          retention-days: 14
+
+  race:
+    name: Race detector
+    runs-on: ubuntu-latest
+    env:
+      NIMO_TEST_URL: mongodb://127.0.0.1:27119
+      NIMO_TEST_URL_SHARDING: mongodb://127.0.0.1:27118
+      NIMO_TEST_SYNC_TARGET: mongodb://127.0.0.1:27119
+      NIMO_TEST_CHECKPOINT_TARGET: mongodb://127.0.0.1:27119
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: nimo-shake/go.mod
+          cache-dependency-path: |
+            nimo-shake/go.sum
+            nimo-full-check/go.sum
+
+      - name: Start MongoDB 4.4 fixture
+        run: bash scripts/ci-mongo-fixture.sh
+
+      # common and writer are excluded: their tests dial the legacy vinllen/mgo
+      # client, whose cluster sync goroutine has an upstream data race, so -race
+      # fails there regardless of NimoShake code.
+      - name: Race detector (nimo-shake)
+        working-directory: nimo-shake
+        run: |
+          set -euo pipefail
+          go list ./... | grep -vE '^nimo-shake/(common|writer)$' | \
+            xargs go test -race -p 1 -count=1 -timeout 20m
+
+      - name: Race detector (nimo-full-check)
+        working-directory: nimo-full-check
+        run: go test -race -p 1 -count=1 -timeout 20m ./...
