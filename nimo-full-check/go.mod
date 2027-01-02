@@ -1,6 +1,6 @@
 module nimo-full-check
 
-go 1.21
+go 1.25
 
 require (
 	github.com/aws/aws-sdk-go v1.44.61
@@ -16,7 +16,7 @@ require (
 	github.com/gugemichael/nimo4go v0.0.0-20210413043712-ccb2ff0d7b40 // indirect
 	github.com/jinzhu/copier v0.3.5 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
-	github.com/klauspost/compress v1.16.7 // indirect
+	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/montanaflynn/stats v0.7.1 // indirect
 	github.com/nightlyone/lockfile v1.0.0 // indirect
 	github.com/pmezard/go-difflib v1.0.0 // indirect
